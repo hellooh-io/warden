@@ -419,6 +419,7 @@ class DescriptionOverrideTests(unittest.TestCase):
 
     def test_validation(self):
         self.assertNotIn("descriptions", _validate_routing({}))
+        self.assertNotIn("descriptions", _validate_routing({"descriptions": {}}))
         self.assertEqual(_validate_routing({"descriptions": {"a": "b"}})["descriptions"], {"a": "b"})
         for bad in ([], "x", {"a": ""}, {"a": "  "}, {"a": 1}, {"a": None}):
             with self.assertRaisesRegex(ValueError, "routing.descriptions must be an object of non-empty strings"):

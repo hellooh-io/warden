@@ -108,7 +108,8 @@ def _validate_routing(routing) -> dict:
         descs = routing["descriptions"]
         if not isinstance(descs, dict) or not all(isinstance(v, str) and v.strip() for v in descs.values()):
             raise ValueError("routing.descriptions must be an object of non-empty strings")
-        out["descriptions"] = dict(descs)
+        if descs:  # an empty object is dropped, so clearing every override leaves no block
+            out["descriptions"] = dict(descs)
     return out
 
 
