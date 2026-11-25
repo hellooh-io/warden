@@ -42,6 +42,7 @@ LAYA_CAP = 8
 # Characters of all "label: first sentence" options together, each at most LAYA_OPTION. laya
 # cuts every option to (256 - 16) // n tokens once they overrun its 256-token head; with the real
 # tokenizer, 90 characters (720 / 8) measured at most 26 of the 29 a cut-free option may have.
+# That holds for English only: _fit_head then trims by laya's own tokenizer for denser text.
 LAYA_HEAD_CHARS = 720
 LAYA_OPTION = 160  # laya caps an option at 48 tokens; 160 characters measured at most 48
 
@@ -71,12 +72,18 @@ def cosine(a: list[float], b: list[float], na: Optional[float] = None, nb: Optio
 
 
 def _snapshot(model: str, revision: str, local_files_only: bool, files: list[str] = _MODEL_FILES) -> str:
-    os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # read at import time
     with contextlib.redirect_stdout(sys.stderr):
         from huggingface_hub import snapshot_download
+        from tqdm import tqdm
+
+        class _Silent(tqdm):  # per call, as model2vec does: no process-wide env or hub state
+            def __init__(self, *args: Any, **kwargs: Any) -> None:
+                kwargs["disable"] = True
+                super().__init__(*args, **kwargs)
 
         return snapshot_download(
-            model, revision=revision, local_files_only=local_files_only, allow_patterns=files
+            model, revision=revision, local_files_only=local_files_only, allow_patterns=files,
+            tqdm_class=_Silent,
         )
 
 
@@ -182,6 +189,44 @@ def laya_prompt(task: str, candidates: list[dict[str, Any]]) -> tuple[str, dict[
                                       "criteria": criteria}}
 
 
+def _fit_head(agent: Any, questions: dict[str, Any]) -> dict[str, Any]:
+    """Shorten descriptions until laya's own build_head reports no cut; labels stay whole.
+
+    The char budget in laya_prompt is measured on English; code or CJK packs more tokens per
+    character. A stand-in agent without laya's tokenizer and config is passed through as is.
+    """
+    tok, cfg = getattr(agent, "tok", None), getattr(agent, "cfg", None)
+    if tok is None or not isinstance(cfg, dict):
+        return questions
+    from laya.common import build_head, encode_text
+
+    head = cfg.get("head_max_len", 192)
+    budget = head - 16  # build_head cuts once fewer than 16 head tokens are left
+    q = questions["tool"]
+    crit = dict(q["criteria"])
+    for _ in range(4):
+        shaped = {**q, "criteria": crit}
+        if build_head(tok, agent._to_internal(shaped), head)[2]["tokens_per_option"] is None:
+            return {**questions, "tool": shaped}
+        enc = {k: encode_text(tok, f" {k}: {v}" if v else f" {k}", add_special_tokens=False,
+                              return_offsets_mapping=True)["offset_mapping"] for k, v in crit.items()}
+        cost = {k: 1 + min(48, len(o)) for k, o in enc.items()}  # [MASK] + laya's 48-token cap
+        cap = max(cost.values())
+        while cap > 1 and sum(min(c, cap) for c in cost.values()) > budget:
+            cap -= 1  # water level: the longest options give up tokens first
+        trimmed = dict(crit)
+        for k, v in crit.items():
+            if v and cost[k] > cap:
+                keep = cap - 1  # tokens of " label: desc" this option may keep
+                head_chars = len(f" {k}: ")
+                end = enc[k][keep - 1][1] - head_chars if keep > 0 else 0
+                trimmed[k] = v[:max(0, end)].rstrip()
+        if trimmed == crit:
+            break  # labels alone overrun the head: laya will cut, nothing left to trim
+        crit = trimmed
+    return {**questions, "tool": {**q, "criteria": crit}}
+
+
 def _laya_agent(model: str, revision: str) -> Any:
     key = (model, revision)
     if _laya_slot["key"] != key:
@@ -209,6 +254,7 @@ def laya_rank(task: str, entries: list[dict[str, Any]], model: str = LAYA_MODEL,
         agent = _laya_agent(model, revision)
     labels = [_label(e) for e in candidates]
     state, questions = laya_prompt(task, candidates)
+    questions = _fit_head(agent, questions)
     with contextlib.redirect_stdout(sys.stderr):
         answer = agent.system_one(state, questions)["answers"]["tool"]
     probs = answer["probabilities"]

@@ -371,7 +371,8 @@ mean a wrong pick, so model2vec never abstains.
 It uses `convaiinnovations/laya-typed-decisions` at laya's reviewed revision
 `1a793eb5` (about 850 MB, plus torch). It asks laya one choice question over up
 to 8 candidates (the lexical top 5 and the model2vec top 5). Each option is the
-candidate's name and its first sentence, and the task alone is the state. The
+candidate's name and its first sentence, shortened with laya's own tokenizer
+until laya does not cut it, and the task alone is the state. The
 score is laya's probability. Measured with laya 0.5.4: shovels 8/8 and web
 search 4/8, against model2vec's 8/8 and 5/8. The prompt shape (options, state,
 and how long each option is) was picked by measuring on this same eval set, so

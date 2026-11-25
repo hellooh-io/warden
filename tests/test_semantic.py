@@ -127,6 +127,24 @@ class SemanticTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("incomplete", why)
 
+    @unittest.skipUnless(HAVE_HF, "requires huggingface_hub")
+    def test_hub_calls_leave_os_environ_alone(self):
+        import os
+        with mock.patch.dict(os.environ):
+            os.environ.pop("HF_HUB_DISABLE_PROGRESS_BARS", None)  # else a setdefault would pass unseen
+            before = dict(os.environ)
+            with mock.patch("huggingface_hub.snapshot_download", return_value="/fake") as dl:
+                semantic.download()
+            bar = dl.call_args.kwargs["tqdm_class"](total=1)
+            self.assertTrue(bar.disable)  # silenced per call instead
+            bar.close()
+            with tempfile.TemporaryDirectory() as tmp, \
+                    mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp), \
+                    mock.patch.dict(semantic._model_slot, {"key": None, "embed": None}):
+                semantic.available()
+            semantic.rank("dig", _entries(), embed=FakeEmbedder())
+            self.assertEqual(dict(os.environ), before)
+
     def test_backends_registry(self):
         self.assertEqual(semantic.BACKENDS["model2vec"], (semantic.rank, semantic.available))
 

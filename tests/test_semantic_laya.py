@@ -54,6 +54,13 @@ def _long_entries(n):
              "description": desc + ". More."} for i in range(n)]
 
 
+def _dense_entries(n, kind):
+    # Text that packs far more tokens per character than the English the char budget was measured on.
+    desc = {"cjk": "网页抓取工具会渲染客户端脚本应用并返回包含链接表格标题和元数据的干净文本内容供后续处理使用。",
+            "code": "fn(x:Dict[str,List[int]])->{k:v**2 for k,v in x.items() if v%3==0}&&!y||z[::-1]#;"}[kind]
+    return [{"type": "tool", "server": "srv", "name": f"t{i}", "description": desc * 3} for i in range(n)]
+
+
 def _no_m2v():
     return mock.patch.object(semantic, "available", return_value=(False, "no"))
 
@@ -138,6 +145,11 @@ class LayaBackendTests(unittest.TestCase):
             self.assertTrue(all(len(o) == room for o in opts), (n, [len(o) for o in opts]))
             self.assertLessEqual(sum(map(len, opts + [state])) / 4 * 1.2, 1024)  # 4 chars/token, 20% margin
 
+    def test_fit_head_passes_stand_in_agents_through(self):
+        _, q = semantic.laya_prompt("a task", _long_entries(8))
+        for agent in (FakeAgent(), mock.Mock()):
+            self.assertIs(semantic._fit_head(agent, q), q)
+
     def test_first_sentence(self):
         self.assertEqual(semantic._first_sentence("Dig holes. Then more."), "Dig holes.")
         self.assertEqual(semantic._first_sentence(None), "")
@@ -170,6 +182,30 @@ class RealLayaTests(unittest.TestCase):
         _, _, stats = build_head(agent.tok, agent._to_internal(q["tool"]), agent.cfg["head_max_len"])
         # tokens_per_option is set only when laya cuts every option to fit its head.
         self.assertEqual(stats, {"options": 8, "options_distinct": 8, "tokens_per_option": None})
+
+    def _stats(self, agent, q):
+        from laya.common import build_head
+        return build_head(agent.tok, agent._to_internal(q["tool"]), agent.cfg["head_max_len"])[2]
+
+    def test_dense_options_are_shaped_to_fit(self):
+        agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
+        for kind in ("cjk", "code"):
+            _, q = semantic.laya_prompt("a task", _dense_entries(8, kind))
+            self.assertIsNotNone(self._stats(agent, q)["tokens_per_option"], kind)  # the char budget alone cuts
+            fitted = semantic._fit_head(agent, q)
+            self.assertEqual(self._stats(agent, fitted),
+                             {"options": 8, "options_distinct": 8, "tokens_per_option": None}, kind)
+            self.assertEqual(list(fitted["tool"]["criteria"]), list(q["tool"]["criteria"]))
+            self.assertTrue(all(fitted["tool"]["criteria"].values()), kind)  # trimmed, not emptied
+
+    def test_labels_that_overrun_alone_still_return(self):
+        agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
+        entries = [{"type": "tool", "server": "s" * 120, "name": f"n{i}", "description": "Digs holes."}
+                   for i in range(8)]
+        _, q = semantic.laya_prompt("a task", entries)
+        fitted = semantic._fit_head(agent, q)
+        self.assertEqual(list(fitted["tool"]["criteria"]), list(q["tool"]["criteria"]))
+        self.assertIsNotNone(self._stats(agent, fitted)["tokens_per_option"])  # laya still cuts; we gave up
 
 
 if __name__ == "__main__":
