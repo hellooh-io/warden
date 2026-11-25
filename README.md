@@ -225,8 +225,8 @@ calls `call_tool` or `use_skill` on the result.
 The result is `{"mode", "single_option", "chosen", "candidates"}`. Each
 candidate has a `name`, a `score`, and `reasons`, plus a `server` for a tool (a
 Skill has none). When semantic routing is enabled but falls back, the result
-also has a top-level `reason`. `chosen` is `null` when nothing matches, and in `ask` mode
-when there is more than one candidate. A backend that abstains can also return
+also has a top-level `reason`. `chosen` is `null` when nothing matches, and in
+`ask` mode when there is more than one candidate. A backend that abstains can also return
 `null` with candidates (none does today: laya's abstain is not delivered). Then
 pick one of the candidates, if any, or call `search`.
 
@@ -249,12 +249,16 @@ them at each call, so a change takes effect immediately.
   stays lexical over the original descriptions.
 
 A name in `priority_order`, `exclude`, a rule's `prefer` or `exclude`, or a
-`descriptions` key is a
-bare name (`search`) or a server-qualified name (`tinyfish/search`). Use the
-qualified form when two servers have a tool with the same name. A Skill has no
-server, so it matches on its bare name only. A name that holds a `/` is read as
-`server/name`: `a/b` matches tool `b` on server `a` (or a Skill named `a/b`), and a
-tool named `a/b` on server `x` is `x/a/b`.
+`descriptions` key is a bare name (`search`) or a server-qualified name
+(`tinyfish/search`). Use the qualified form when two servers have a tool with
+the same name. A Skill has no server, so it matches on its bare name only. A
+name that holds a `/` is read as `server/name`: `a/b` matches tool `b` on server
+`a` (or a Skill named `a/b`), and a tool named `a/b` on server `x` is `x/a/b`.
+
+**Changed from the last release:** a tool whose own name contains `/` must now
+be referenced as `server/name` in `exclude`, `priority_order`, `rules` and
+`descriptions`. A bare `a/b` no longer matches it; update such entries to
+`x/a/b`.
 
 Set the rules with the CLI or the `admin` `set_routing` action:
 
