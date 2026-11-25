@@ -321,8 +321,9 @@ def _run_eval(args, semantic) -> int:
                     routing["semantic"] = {**SEMANTIC_DEFAULTS, "enabled": True, "backend": scorer}
                 result = plan_route(cat["entries"], case["task"], None, routing, None)
                 chosen = result["chosen"]
-                fell_back = next((r for c in result["candidates"] for r in c["reasons"]
-                                  if r.startswith("semantic unavailable")), None)
+                fell_back = result.get("reason") or next(
+                    (r for c in result["candidates"] for r in c["reasons"]
+                     if r.startswith("semantic unavailable")), None)
                 pick = fixture.qualified(chosen) if chosen else "-"
                 if fell_back:  # a lexical pick under a semantic column is never a pass
                     status = "fallback"

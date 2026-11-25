@@ -437,6 +437,17 @@ class SemanticCliTests(unittest.TestCase):
         self.assertIn("accuracy model2vec: 0/8", out)
         self.assertIn("RuntimeError: boom; lexical fallback", out)
 
+    def test_eval_zero_candidate_fallback_is_shown(self):
+        def broken(task, entries, **kw):
+            raise RuntimeError("boom")
+        with _fake_backends(broken), mock.patch("warden.routing.score", return_value=0):
+            rc, out, _ = self._run(["semantic", "eval"])
+        shovels = out.split("== web_search ==")[0]
+        self.assertEqual(rc, 1)
+        self.assertIn("fallback", shovels)
+        self.assertIn("RuntimeError: boom; lexical fallback", shovels)
+        self.assertEqual(shovels.count("miss [model2vec]"), 8)
+
     def test_eval_missing_weights_exits_2(self):
         why = "weights for x not downloaded or incomplete (run: warden semantic download)"
         for argv in (["semantic", "eval"], ["semantic", "eval", "--backend", "model2vec"]):
