@@ -426,6 +426,48 @@ class DescriptionOverrideTests(unittest.TestCase):
                 _validate_routing({"descriptions": bad})
 
 
+class SlashNameTests(unittest.TestCase):
+    """A routing name with '/' is server/name; a tool literally named a/b on x is x/a/b."""
+
+    CAT = [
+        {"type": "tool", "server": "a", "name": "b", "description": "dig hole"},
+        {"type": "tool", "server": "x", "name": "a/b", "description": "dig hole"},
+        {"type": "skill", "name": "a/b", "description": "dig hole"},
+        {"type": "tool", "server": "z", "name": "other", "description": "dig hole"},
+    ]
+
+    @staticmethod
+    def _ids(res):
+        return {(c.get("server"), c["name"]) for c in res["candidates"]}
+
+    def _route(self, task="dig hole", context=None, **routing):
+        return plan_route(self.CAT, task, context, _routing(**routing), "ask")
+
+    def test_exclude(self):
+        self.assertEqual(self._ids(self._route(exclude=["a/b"])), {("x", "a/b"), ("z", "other")})
+        self.assertEqual(self._ids(self._route(exclude=["x/a/b"])),
+                         {("a", "b"), (None, "a/b"), ("z", "other")})
+
+    def test_priority_order(self):
+        top = lambda res: [(c.get("server"), c["name"]) for c in res["candidates"]][:2]
+        self.assertEqual(set(top(self._route(priority_order=["a/b"]))), {("a", "b"), (None, "a/b")})
+        self.assertEqual(top(self._route(priority_order=["x/a/b"]))[0], ("x", "a/b"))
+
+    def test_rule_prefer(self):
+        rule = lambda name: [{"when": {"extension": ["py"]}, "prefer": [name]}]
+        ctx = {"extension": ".py"}
+        boosted = lambda res: {(c.get("server"), c["name"]) for c in res["candidates"]
+                               if any("rule prefer" in r for r in c["reasons"])}
+        self.assertEqual(boosted(self._route(context=ctx, rules=rule("a/b"))), {("a", "b"), (None, "a/b")})
+        self.assertEqual(boosted(self._route(context=ctx, rules=rule("x/a/b"))), {("x", "a/b")})
+
+    def test_descriptions(self):
+        res = self._route(task="excavate", descriptions={"a/b": "excavate"})
+        self.assertEqual(self._ids(res), {("a", "b"), (None, "a/b")})
+        res = self._route(task="excavate", descriptions={"x/a/b": "excavate"})
+        self.assertEqual(self._ids(res), {("x", "a/b")})
+
+
 class RenderRouteTests(unittest.TestCase):
     def test_auto_shows_chosen_and_reasons(self):
         res = plan_route(
