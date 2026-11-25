@@ -12,6 +12,11 @@ class AgentFilesTests(unittest.TestCase):
         # route is the primary path; search is the fallback.
         self.assertLess(block.index("`route`"), block.index("`search`"))
 
+    def test_block_tells_agent_how_to_handle_null_choice(self):
+        block = A.capability_block()
+        self.assertIn("`chosen: null` with candidates", block)
+        self.assertIn("pick one of the\n   candidates, or call `search`", block)
+
     def test_insert_into_empty_is_detectable(self):
         out = A.insert_block("")
         self.assertTrue(A.has_block(out))

@@ -6,6 +6,13 @@ this goal. This document changes over time. Open an issue to propose a change.
 
 ## Shipped
 
+- Unreleased — opt-in semantic routing. `route` can rank by embedding
+  similarity in the warden process (`warden[semantic]`, `routing.semantic`).
+  - Done: the model2vec backend (`potion-base-32M`), `warden semantic
+    download|eval`, `warden routing semantic on|off`, the near-tie
+    preference, and server-qualified names (`server/name`) in routing lists.
+  - Pending: the laya backend, for web search accuracy and a calibrated
+    abstain. It is accepted in config but not built yet.
 - 0.4.0 — opt-in `auto_start` for Skills. A Skill flagged `auto_start` has its
   full text folded into warden's MCP server instructions, so the client loads it
   at every session start. This supports a Skill that only works when it is always
@@ -49,7 +56,7 @@ this goal. This document changes over time. Open an issue to propose a change.
 - Support the configuration layout of more MCP clients in `migrate`, not only
   Claude Code. Use the same adapter boundary as `claude_env`.
 - Handle a name conflict when two downstream servers have a tool with the same
-  name.
+  name. Routing lists already accept `server/name`.
 - Publish the package to PyPI. Give a one-line install.
 
 ## Not in scope
