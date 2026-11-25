@@ -46,6 +46,14 @@ def _entries(n, desc="tool for digging holes in garden soil. More detail here.")
             for i in range(n)]
 
 
+def _long_entries(n):
+    # Long English first sentences behind long labels: the worst case for the head budget.
+    desc = ("Fetches web pages and renders client-side JavaScript applications, returning clean "
+            "markdown with links, tables, headings and metadata for every page that was requested")
+    return [{"type": "tool", "server": "a-long-server-name", "name": f"tool_number_{i}",
+             "description": desc + ". More."} for i in range(n)]
+
+
 def _no_m2v():
     return mock.patch.object(semantic, "available", return_value=(False, "no"))
 
@@ -120,15 +128,15 @@ class LayaBackendTests(unittest.TestCase):
             got = semantic.laya_rank("zzzz", _entries(3), agent=agent)
         self.assertEqual((list(got), agent.calls), ([], []))
 
-    def test_prompt_for_8_candidates_fits_1024_tokens(self):
-        cands = _entries(8, desc="x" * 400)
-        for e in cands:
-            e["server"] = "a-long-server-name"
-        state, q = semantic.laya_prompt("a realistic task that asks for a tool to do some job " * 3, cands)
-        crit = q["tool"]["criteria"]
-        prompt = [q["tool"]["instructions"], state] + [f"{k}: {v}" for k, v in crit.items()]
-        self.assertLessEqual(sum(map(len, prompt)) / 4 * 1.2, 1024)  # 4 chars/token, 20% margin
-        self.assertTrue(all(len(v) <= semantic.LAYA_SENTENCE for v in crit.values()))
+    def test_options_fit_the_head_budget(self):
+        # Stdlib stand-in for RealLayaTests.test_8_long_options_are_not_cut: 8 options share
+        # LAYA_HEAD_CHARS; 3 options keep up to LAYA_OPTION each.
+        for n, room in ((8, semantic.LAYA_HEAD_CHARS // 8), (3, semantic.LAYA_OPTION)):
+            state, q = semantic.laya_prompt("a realistic task " * 3, _long_entries(n))
+            opts = [f"{k}: {v}" for k, v in q["tool"]["criteria"].items()]
+            self.assertEqual(len(opts), n)
+            self.assertTrue(all(len(o) == room for o in opts), (n, [len(o) for o in opts]))
+            self.assertLessEqual(sum(map(len, opts + [state])) / 4 * 1.2, 1024)  # 4 chars/token, 20% margin
 
     def test_first_sentence(self):
         self.assertEqual(semantic._first_sentence("Dig holes. Then more."), "Dig holes.")
@@ -154,7 +162,14 @@ class RealLayaTests(unittest.TestCase):
         agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
         out = agent.system_one(*semantic.laya_prompt(task, cands))
         self.assertIs(out["usage"]["truncated"], False)
-        self.assertNotIn("options", out["usage"])  # no option collapsed in the head budget
+
+    def test_8_long_options_are_not_cut(self):
+        from laya.common import build_head
+        agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
+        _, q = semantic.laya_prompt("a task", _long_entries(8))
+        _, _, stats = build_head(agent.tok, agent._to_internal(q["tool"]), agent.cfg["head_max_len"])
+        # tokens_per_option is set only when laya cuts every option to fit its head.
+        self.assertEqual(stats, {"options": 8, "options_distinct": 8, "tokens_per_option": None})
 
 
 if __name__ == "__main__":

@@ -39,7 +39,11 @@ _LAYA_REQUIRED = ["rl_agent_config.json", "model.safetensors", "tokenizer/tokeni
                   "tokenizer/tokenizer_config.json", "encoder/config.json"]
 LAYA_POOL = 5  # candidates taken from each of lexical and model2vec
 LAYA_CAP = 8
-LAYA_SENTENCE = 160  # characters of each candidate's description shown to laya
+# Characters of all "label: first sentence" options together, each at most LAYA_OPTION. laya
+# cuts every option to (256 - 16) // n tokens once they overrun its 256-token head; with the real
+# tokenizer, 90 characters (720 / 8) measured at most 26 of the 29 a cut-free option may have.
+LAYA_HEAD_CHARS = 720
+LAYA_OPTION = 160  # laya caps an option at 48 tokens; 160 characters measured at most 48
 
 Embedder = Callable[[list[str]], list[list[float]]]
 
@@ -144,7 +148,7 @@ def _label(entry: dict[str, Any]) -> str:
 
 
 def _first_sentence(text: str) -> str:
-    return re.split(r"(?<=[.!?])\s", (text or "").strip(), maxsplit=1)[0][:LAYA_SENTENCE]
+    return re.split(r"(?<=[.!?])\s", (text or "").strip(), maxsplit=1)[0]
 
 
 def laya_candidates(task: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -169,9 +173,11 @@ def laya_prompt(task: str, candidates: list[dict[str, Any]]) -> tuple[str, dict[
 
     Each option is `label: first sentence` (laya's label -> description criteria), with the
     task alone as the state, in laya_candidates' order: measured best of the variants tried
-    (descriptions in the state, sorted or reversed option order).
+    (descriptions in the state, sorted or reversed option order), on the eval set itself.
     """
-    criteria = {_label(e): _first_sentence(e.get("description", "")) for e in candidates}
+    room = min(LAYA_OPTION, LAYA_HEAD_CHARS // max(1, len(candidates)))
+    criteria = {_label(e): _first_sentence(e.get("description", ""))[:max(0, room - len(_label(e)) - 2)]
+                for e in candidates}
     return f"Task: {task}", {"tool": {"type": "choice", "instructions": "Which tool is best for this task?",
                                       "criteria": criteria}}
 

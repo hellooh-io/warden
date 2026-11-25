@@ -12,10 +12,12 @@ this goal. This document changes over time. Open an issue to propose a change.
     download|eval`, `warden routing semantic on|off`, the near-tie
     preference, and server-qualified names (`server/name`) in routing lists.
   - Done, not recommended: the laya backend (`warden[laya]`). Measured shovels
-    8/8 and web search 4/8 against model2vec's 8/8 and 5/8; option-order
-    sensitive, and far heavier (about 850 MB plus torch). Calibrated abstain is not delivered: the typed-decisions
-    checkpoint has no native abstain or out-of-distribution flag, only a
-    `min_confidence` gate with no shipped threshold.
+    8/8 and web search 4/8 against model2vec's 8/8 and 5/8. Its prompt was
+    chosen on that same eval set, so these are tuned-on-test upper bounds, not
+    held-out numbers. It is option-order sensitive and far heavier (about
+    850 MB plus torch). Calibrated abstain is not delivered: the
+    typed-decisions checkpoint has no native abstain or out-of-distribution
+    flag, only a `min_confidence` gate with no shipped threshold.
   - Done: per-tool description normalization (`routing.descriptions`, set
     with `warden routing describe` or `admin` `set_routing`). A measured
     example on the web catalog took model2vec from 5/8 to 8/8.

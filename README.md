@@ -373,8 +373,11 @@ It uses `convaiinnovations/laya-typed-decisions` at laya's reviewed revision
 to 8 candidates (the lexical top 5 and the model2vec top 5). Each option is the
 candidate's name and its first sentence, and the task alone is the state. The
 score is laya's probability. Measured with laya 0.5.4: shovels 8/8 and web
-search 4/8, against model2vec's 8/8 and 5/8. Its picks shift with the order of
-the options: reversing them drops web search to 1/8. Calibrated abstain
+search 4/8, against model2vec's 8/8 and 5/8. The prompt shape (options, state,
+and how long each option is) was picked by measuring on this same eval set, so
+laya's numbers are tuned on the test cases: an upper bound, not a held-out
+result. Its picks shift with the order of the options: reversing them drops web
+search to 0/8. Calibrated abstain
 is not delivered: this checkpoint marks an answer abstained only under a
 caller-set `min_confidence` threshold, none ships with it, and laya warns that
 part of its confidence is uncalibrated, so laya never abstains here. model2vec
