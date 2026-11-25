@@ -1,0 +1,183 @@
+"""plan_route with routing.semantic: a fake backend (no extras), plus the real-model gate.
+
+The gate runs only when model2vec is installed and the pinned snapshot is already
+in the local Hugging Face cache (read-only, no network).
+"""
+import pathlib
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+from tests.fixtures.route_eval import CATALOGS, qualified
+from tests.test_routing import _catalog
+from warden import semantic
+from warden.routing import _validate_routing, plan_route
+
+HAVE_M2V = semantic.available()[0]
+
+
+def _entries(n):
+    return [{"type": "tool", "server": f"s{i}", "name": f"t{i}", "description": f"tool {i}"}
+            for i in range(n)]
+
+
+def _backend(scores, abstain=None, seen=None):
+    """A backend scoring entries by name from ``scores`` (default 0.0)."""
+    def rank(task, entries, **kwargs):
+        if seen is not None:
+            seen.extend(qualified(e) for e in entries)
+        out = semantic.Ranked((scores.get(e["name"], 0.0), e) for e in entries)
+        out.sort(key=lambda p: p[0], reverse=True)
+        out.abstain = abstain
+        return out
+    return {"model2vec": (rank, lambda **kw: (True, "ok"))}
+
+
+def _routing(semantic_block=None, **overrides):
+    block = {"mode": "auto", "priority_order": [], "exclude": [], "rules": [],
+             "semantic": {"enabled": True, **(semantic_block or {})}}
+    block.update(overrides)
+    return _validate_routing(block)
+
+
+def _route(catalog, routing, scores, task="anything", context=None, mode=None, **kw):
+    with mock.patch.dict(semantic.BACKENDS, _backend(scores, **kw)):
+        return plan_route(catalog, task, context, routing, mode)
+
+
+class SemanticRouteTests(unittest.TestCase):
+    def test_top_k_caps_candidates_and_keeps_raw_order(self):
+        scores = {f"t{i}": i / 10 for i in range(9)}
+        got = _route(_entries(9), _routing(), scores)
+        self.assertEqual([c["name"] for c in got["candidates"]], ["t8", "t7", "t6", "t5", "t4"])
+        self.assertEqual(got["chosen"]["name"], "t8")
+        got = _route(_entries(9), _routing({"top_k": 2}), scores)
+        self.assertEqual(len(got["candidates"]), 2)
+
+    def test_no_floor_and_reason_and_raw_score(self):
+        got = _route(_entries(2), _routing(), {"t0": 0.014, "t1": 0.00012345})
+        self.assertEqual(got["chosen"]["name"], "t0")
+        self.assertEqual(got["chosen"]["reasons"], ["semantic 0.01 (model2vec)"])
+        self.assertEqual(got["candidates"][1]["score"], 0.0001)
+        self.assertEqual(got["chosen"]["server"], "s0")
+
+    def test_priority_wins_inside_tie_window(self):
+        got = _route(_entries(3), _routing(priority_order=["s1/t1"]), {"t0": 0.71, "t1": 0.68})
+        self.assertEqual(got["chosen"]["name"], "t1")
+        self.assertIn("preferred within tie window 0.05 (priority_order #1)", got["chosen"]["reasons"])
+        self.assertEqual(got["chosen"]["score"], 0.68)  # boosts never add to the score
+        self.assertEqual(got["candidates"][0]["name"], "t0")
+
+    def test_priority_loses_outside_tie_window(self):
+        got = _route(_entries(3), _routing(priority_order=["t1"]), {"t0": 0.71, "t1": 0.63})
+        self.assertEqual(got["chosen"]["name"], "t0")
+        self.assertFalse(any("tie window" in r for c in got["candidates"] for r in c["reasons"]))
+
+    def test_earliest_priority_wins_among_tied(self):
+        got = _route(_entries(3), _routing(priority_order=["t2", "t1"]),
+                     {"t0": 0.70, "t1": 0.69, "t2": 0.68})
+        self.assertEqual(got["chosen"]["name"], "t2")
+
+    def test_rule_prefer_wins_inside_window_when_context_matches(self):
+        routing = _routing(rules=[{"when": {"extension": ["py"]}, "prefer": ["t1"]}])
+        scores = {"t0": 0.50, "t1": 0.48}
+        got = _route(_entries(2), routing, scores, context={"extension": "py"})
+        self.assertEqual(got["chosen"]["name"], "t1")
+        self.assertIn("preferred within tie window 0.05 (rule prefer)", got["chosen"]["reasons"])
+        self.assertEqual(_route(_entries(2), routing, scores, context={"extension": "md"})["chosen"]["name"], "t0")
+
+    def test_backend_abstain_returns_chosen_none(self):
+        got = _route(_entries(7), _routing(), {"t0": 0.9}, abstain="laya abstained: out of distribution")
+        self.assertIsNone(got["chosen"])
+        self.assertEqual(len(got["candidates"]), 5)
+        self.assertIn("laya abstained: out of distribution", got["candidates"][0]["reasons"])
+
+    def test_ask_mode_returns_no_chosen(self):
+        got = _route(_entries(3), _routing(), {"t0": 0.9}, mode="ask")
+        self.assertIsNone(got["chosen"])
+        self.assertEqual(got["mode"], "ask")
+        self.assertEqual(len(got["candidates"]), 3)
+
+    def test_single_option(self):
+        got = _route(_entries(1), _routing(), {}, mode="ask")
+        self.assertTrue(got["single_option"])
+        self.assertEqual(got["chosen"]["name"], "t0")
+
+    def test_exclude_bare_and_qualified(self):
+        catalog = _entries(3) + [{"type": "tool", "server": "other", "name": "t1", "description": ""}]
+        seen = []
+        got = _route(catalog, _routing(exclude=["t0", "other/t1"]), {}, seen=seen)
+        self.assertEqual(seen, ["s1/t1", "s2/t2"])
+        self.assertEqual({qualified(c) for c in got["candidates"]}, {"s1/t1", "s2/t2"})
+
+    def test_rule_exclude_removes_entry(self):
+        routing = _routing(rules=[{"when": {"extension": ["py"]}, "exclude": ["t0"]}])
+        got = _route(_entries(2), routing, {"t0": 0.9}, context={"file_path": "a.py"})
+        self.assertEqual([c["name"] for c in got["candidates"]], ["t1"])
+
+
+class FallbackTests(unittest.TestCase):
+    def _lexical(self, routing):
+        return plan_route(_catalog(), "create a github issue", None, routing, None)
+
+    def test_semantic_absent_is_unchanged(self):
+        base = _validate_routing({})
+        self.assertNotIn("semantic", base)
+        got = self._lexical(base)
+        self.assertEqual(got, self._lexical({"mode": "auto", "priority_order": [], "exclude": [], "rules": []}))
+        self.assertFalse(any("semantic" in r for c in got["candidates"] for r in c["reasons"]))
+
+    def _assert_fallback(self, routing, why_part):
+        base = self._lexical(_validate_routing({}))
+        got = self._lexical(routing)
+        self.assertEqual([(c["name"], c["score"]) for c in got["candidates"]],
+                         [(c["name"], c["score"]) for c in base["candidates"]])
+        self.assertEqual(got["chosen"]["name"], base["chosen"]["name"])
+        last = got["chosen"]["reasons"][-1]
+        self.assertTrue(last.startswith("semantic unavailable: ") and last.endswith("; lexical fallback"), last)
+        self.assertIn(why_part, last)
+
+    def test_disabled_falls_back_with_reason(self):
+        self._assert_fallback(_routing({"enabled": False}), "disabled")
+
+    def test_unavailable_falls_back_with_reason(self):
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "no weights"))}):
+            self._assert_fallback(_routing(), "no weights")
+
+    def test_exception_falls_back_with_reason(self):
+        def boom(task, entries, **kw):
+            raise RuntimeError("kaboom")
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (boom, lambda **kw: (True, "ok"))}):
+            self._assert_fallback(_routing(), "RuntimeError: kaboom")
+
+    def test_unregistered_laya_falls_back_with_reason(self):
+        self.assertNotIn("laya", semantic.BACKENDS)
+        self._assert_fallback(_routing({"backend": "laya"}), "backend 'laya'")
+
+    def test_model_and_revision_are_passed_through(self):
+        calls = []
+        def avail(**kw):
+            calls.append(kw)
+            return False, "x"
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, avail)}):
+            self._lexical(_routing({"model": "m", "revision": "r"}))
+            self._lexical(_routing())
+        self.assertEqual(calls, [{"model": "m", "revision": "r"}, {}])
+
+
+@unittest.skipUnless(HAVE_M2V, "requires model2vec and the pinned weights in the local cache")
+class RealModelGateTests(unittest.TestCase):
+    def test_shovels_all_cases_pick_expected(self):
+        cat = CATALOGS["shovels"]
+        routing = _validate_routing({**cat["routing"], "semantic": {"enabled": True}})
+        for case in cat["cases"]:
+            with self.subTest(task=case["task"]):
+                got = plan_route(cat["entries"], case["task"], None, routing, None)
+                self.assertTrue(any("(model2vec)" in r for r in got["chosen"]["reasons"]))
+                self.assertEqual(qualified(got["chosen"]), case["expected"])
+
+
+if __name__ == "__main__":
+    unittest.main()

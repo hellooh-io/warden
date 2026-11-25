@@ -10,7 +10,7 @@ import unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from warden.registry import Registry, load_registry
-from warden.routing import load_routing, plan_route, render_route, save_routing
+from warden.routing import _validate_routing, load_routing, plan_route, render_route, save_routing
 
 
 def _reg(tmp):
@@ -149,6 +149,33 @@ class RoutingConfigTests(unittest.TestCase):
             self.assertEqual(after, before)
             self.assertEqual(after["mode"], "ask")
             self.assertEqual(after["priority_order"], ["gh.create_issue"])
+
+
+class SemanticConfigTests(unittest.TestCase):
+    def test_absent_block_stays_absent(self):
+        self.assertNotIn("semantic", _validate_routing({}))
+
+    def test_defaults_fill(self):
+        got = _validate_routing({"semantic": {"enabled": True}})["semantic"]
+        self.assertEqual(got, {"enabled": True, "backend": "model2vec", "tie_window": 0.05, "top_k": 5})
+
+    def test_full_block_roundtrips(self):
+        block = {"enabled": True, "backend": "laya", "model": "m", "revision": "r",
+                 "tie_window": 0, "top_k": 20}
+        self.assertEqual(_validate_routing({"semantic": block})["semantic"], block)
+
+    def test_invalid_blocks_raise(self):
+        for bad in ("on", {"enabled": "yes"}, {"backend": "bert"}, {"model": 3}, {"revision": None},
+                    {"tie_window": 1.5}, {"tie_window": -0.1}, {"tie_window": True},
+                    {"top_k": 0}, {"top_k": 21}, {"top_k": 2.0}, {"top_k": True}, {"floor": 0.1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                _validate_routing({"semantic": bad})
+
+    def test_save_load_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = _reg(tmp)
+            save_routing(reg, {"semantic": {"enabled": True, "top_k": 3}})
+            self.assertEqual(load_routing(load_registry(reg.path))["semantic"]["top_k"], 3)
 
 
 class PlanRouteTests(unittest.TestCase):

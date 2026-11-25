@@ -1,7 +1,9 @@
 """Opt-in semantic ranking for route(): embeds the task and catalog entries, ranks by cosine.
 
 A backend is a pair `rank(task, entries, ...) -> [(score, entry)]` and
-`available(...) -> (ok, why)`, registered in BACKENDS. Optional dependencies
+`available(...) -> (ok, why)`, registered in BACKENDS. A backend that can abstain
+(laya) returns a `Ranked` with `.abstain` set to its reason; routing then returns
+`chosen: None`. A plain list (model2vec) never abstains. Optional dependencies
 (model2vec, huggingface_hub, numpy) are imported only inside functions, and
 nothing is written to stdout: it is the stdio MCP transport.
 """
@@ -29,6 +31,12 @@ Embedder = Callable[[list[str]], list[list[float]]]
 
 _model_slot: dict[str, Any] = {"key": None, "embed": None}
 _cache_slot: dict[str, Any] = {"key": None, "embed": None, "vectors": None}  # one catalog at a time; a rebuild replaces it
+
+
+class Ranked(list):
+    """A rank() result that may carry the backend's abstain reason."""
+
+    abstain: Optional[str] = None
 
 
 def cosine(a: list[float], b: list[float]) -> float:

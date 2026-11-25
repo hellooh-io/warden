@@ -159,6 +159,11 @@ class ServerToolTests(unittest.TestCase):
         got2 = asyncio.run(server.admin("get_routing"))
         self.assertEqual(got2["priority_order"], ["gh.x"])
 
+        asyncio.run(server.admin("set_routing", {"semantic": {"enabled": True}}))
+        got3 = asyncio.run(server.admin("get_routing"))
+        self.assertEqual(got3["semantic"]["top_k"], 5)
+        self.assertEqual(got3["mode"], "ask")  # a partial update keeps the other keys
+
     # -- admin: set_auto_start (persists, restart-gated, no live rebuild) --- #
     def test_admin_set_auto_start_persists_and_notes_restart(self):
         server = self.server
