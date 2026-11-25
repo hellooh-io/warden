@@ -169,7 +169,7 @@ subcommand is `serve`.
 | `warden routing add-rule --ext <e...> \| --glob <g> [--prefer <n...>] [--exclude <n...>]` | Adds a per-file routing rule. |
 | `warden routing semantic <on\|off> [--backend model2vec\|laya] [--tie-window <f>] [--top-k <n>]` | Turns semantic routing on or off. Other semantic settings are kept. Refer to [Semantic routing](#semantic-routing-optional). |
 | `warden semantic download [--backend model2vec\|laya]` | Fetches the pinned model weights. It prints the path to stderr. |
-| `warden semantic eval [--backend model2vec\|laya]` | Runs the route eval set through lexical and each available backend. It needs a source checkout. It exits 1 when a semantic backend misses a shovel case, and 2 when it cannot run (no backend available, an unknown or unavailable backend, or not a source checkout). |
+| `warden semantic eval [--backend model2vec\|laya]` | Runs the route eval set through lexical and each available backend. It needs a source checkout. It exits 1 when model2vec misses a shovel case (laya is report-only), and 2 when it cannot run (no backend available, an unknown or unavailable backend, or not a source checkout). |
 | `warden auto-start list` | Prints the Skills that load at every session start. |
 | `warden auto-start add <name...>` | Marks Skills to load at every session start. Restart the client to apply. |
 | `warden auto-start remove <name...>` | Stops the Skills from loading at every session start. |
@@ -222,9 +222,9 @@ calls `call_tool` or `use_skill` on the result.
 The result is `{"mode", "single_option", "chosen", "candidates"}`. Each
 candidate has a `name`, a `score`, and `reasons`, plus a `server` for a tool (a
 Skill has none). `chosen` is `null` when nothing matches, and in `ask` mode
-when there is more than one candidate. An abstaining backend (laya, planned) can
-also return `null` with candidates. Then pick one of the candidates, if any, or
-call `search`.
+when there is more than one candidate. A backend that abstains can also return
+`null` with candidates (none does today: laya's abstain is not delivered). Then
+pick one of the candidates, if any, or call `search`.
 
 Routing rules live in the configuration (the `routing` block). warden reads
 them at each call, so a change takes effect immediately.
@@ -304,7 +304,7 @@ a clear semantic winner always stands. The winner's reasons add, for example,
 
 **Fallback.** `route()` reads weights only from the local Hugging Face cache
 (`warden semantic download` fills it). When semantic routing is enabled but cannot run (the
-extra is missing, the weights are missing, the backend is not in this build, or
+extra is missing, the weights are missing or incomplete, the backend is not in this build, or
 the backend raises), `route()` uses the lexical path. It adds `semantic
 unavailable: <why>; lexical fallback` to the candidate reasons and prints a
 warning to stderr once per reason. It never raises to the caller, and it never
@@ -312,13 +312,14 @@ writes to stdout.
 
 **Measured accuracy.** `warden semantic eval` runs each catalog under its locked
 routing config, so the lexical numbers are under that config too. Each catalog
-has 8 cases. The eval exits 1 when a semantic backend misses a shovel case, and
-2 when it cannot run.
+has 8 cases. The eval exits 1 when model2vec misses a shovel case (laya is
+report-only), and 2 when it cannot run.
 
 | scorer | shovels | web search |
 | --- | --- | --- |
 | lexical | 3/8 | 2/8 |
 | model2vec `potion-base-32M` | 8/8 | 5/8 |
+| laya `laya-typed-decisions` | 4/8 | 2/8 |
 
 The model2vec web misses:
 
@@ -334,11 +335,21 @@ and negation. Long, overlapping descriptions (the web search tools) keep the top
 scores within a few hundredths, so the right tool can lose. A low score does not
 mean a wrong pick, so model2vec never abstains.
 
-**laya backend (planned, unverified).** `--backend laya` is accepted by the CLI
-and the config, but no laya backend is in this build yet: `warden semantic
-download --backend laya` refuses, and `route()` falls back to lexical with the
-reason. It is planned as the path to better web search accuracy and a calibrated
-abstain (`chosen: null` with candidates).
+**laya backend (opt-in, measured, not recommended).** Install it with
+`pip install 'warden[laya]'`, then run `warden semantic download --backend laya`.
+It uses `convaiinnovations/laya-typed-decisions` at laya's reviewed revision
+`1a793eb5` (about 850 MB, plus torch). It asks laya one choice question over up
+to 8 candidates (the lexical top 5 and the model2vec top 5), with the task and
+each candidate's first sentence as the state. The score is laya's probability.
+Measured with laya 0.5.4: shovels 4/8 and web search 2/8, against model2vec's
+8/8 and 5/8. Its picks shift with the order of the options. Calibrated abstain
+is not delivered: this checkpoint marks an answer abstained only under a
+caller-set `min_confidence` threshold, none ships with it, and laya warns that
+part of its confidence is uncalibrated, so laya never abstains here. model2vec
+remains the recommended backend. `warden[laya]` also pulls in `vegaml`
+(Apache-2.0), which warden does not use; its `learn` component now lives in the
+separate `vegaml-learn` package under PolyForm Noncommercial 1.0.0, which
+`warden[laya]` does not install.
 
 ## Always-on Skills (auto_start)
 

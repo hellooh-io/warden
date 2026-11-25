@@ -33,6 +33,10 @@ _MODEL_FILES = [
 LAYA_MODEL = "convaiinnovations/laya-typed-decisions"
 LAYA_REVISION = "1a793eb568e6718f15941d08f85432581df534e3"
 _LAYA_FILES = ["rl_agent_config.json", "model.safetensors", "tokenizer/*", "encoder/*"]
+# laya.Agent silently loads a missing tokenizer/ or encoder/ from the unpinned hub id in
+# rl_agent_config.json, so a partial snapshot must fail before laya sees it.
+_LAYA_REQUIRED = ["rl_agent_config.json", "model.safetensors", "tokenizer/tokenizer.json",
+                  "tokenizer/tokenizer_config.json", "encoder/config.json"]
 LAYA_POOL = 5  # candidates taken from each of lexical and model2vec
 LAYA_CAP = 8
 LAYA_SENTENCE = 160  # characters of each candidate's description shown to laya
@@ -164,6 +168,9 @@ def _laya_agent(model: str, revision: str) -> Any:
     key = (model, revision)
     if _laya_slot["key"] != key:
         path = _snapshot(model, revision, local_files_only=True, files=_LAYA_FILES)
+        missing = [f for f in _LAYA_REQUIRED if not os.path.isfile(os.path.join(path, f))]
+        if missing:
+            raise FileNotFoundError(f"incomplete laya snapshot, missing: {', '.join(missing)}")
         with contextlib.redirect_stdout(sys.stderr):
             import laya  # torch is imported here, never at warden import
 
@@ -190,7 +197,9 @@ def laya_rank(task: str, entries: list[dict[str, Any]], model: str = LAYA_MODEL,
     probs = answer["probabilities"]
     out.extend((float(probs[label]), e) for label, e in zip(labels, candidates))
     out.sort(key=lambda p: p[0], reverse=True)
-    # laya's documented abstain marker; it is written only when a min_confidence gate runs.
+    # laya's documented abstain marker. laya writes it only under a min_confidence gate, and
+    # the checkpoint ships no threshold (and warns its confidence is uncalibrated), so none is
+    # passed and laya never abstains here: calibrated abstain is not delivered.
     if answer.get("abstention") == "abstained":
         out.abstain = f"laya abstained (confidence {answer.get('answer_confidence')})"
     return out

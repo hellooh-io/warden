@@ -392,6 +392,18 @@ class SemanticCliTests(unittest.TestCase):
         self.assertIn("accuracy model2vec: 8/8", out)
         self.assertIn("accuracy lexical: 3/8", out)
 
+    def test_eval_laya_shovel_miss_does_not_fail_gate(self):
+        backends = {"model2vec": (_oracle_rank, lambda **kw: (True, "ok")),
+                    "laya": (_first_rank, lambda **kw: (True, "ok"))}
+        with mock.patch.dict(semantic.BACKENDS, backends, clear=True):
+            rc, out, err = self._run(["semantic", "eval"])
+        self.assertEqual(rc, 0)
+        self.assertIn("accuracy model2vec: 8/8", out)
+        self.assertIn("FAIL", out.split("== web_search ==")[0])
+        self.assertIn("accuracy laya: ", out)
+        self.assertNotIn("accuracy laya: 8/8", out)
+        self.assertNotIn("shovel gate", err)
+
     def test_eval_shovel_miss_exits_1(self):
         with _fake_backends(_first_rank):
             rc, out, err = self._run(["semantic", "eval"])

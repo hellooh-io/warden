@@ -11,8 +11,13 @@ this goal. This document changes over time. Open an issue to propose a change.
   - Done: the model2vec backend (`potion-base-32M`), `warden semantic
     download|eval`, `warden routing semantic on|off`, the near-tie
     preference, and server-qualified names (`server/name`) in routing lists.
-  - Pending: the laya backend, for web search accuracy and a calibrated
-    abstain. It is accepted in config but not built yet.
+  - Done, not recommended: the laya backend (`warden[laya]`). Measured shovels
+    4/8 and web search 2/8 against model2vec's 8/8 and 5/8; option-order
+    sensitive. Calibrated abstain is not delivered: the typed-decisions
+    checkpoint has no native abstain or out-of-distribution flag, only a
+    `min_confidence` gate with no shipped threshold.
+  - Next lever for web search accuracy: per-tool description normalization
+    (an `admin` description override).
 - 0.4.0 — opt-in `auto_start` for Skills. A Skill flagged `auto_start` has its
   full text folded into warden's MCP server instructions, so the client loads it
   at every session start. This supports a Skill that only works when it is always

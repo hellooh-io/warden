@@ -20,10 +20,10 @@ HAVE_LAYA = semantic.laya_available()[0]
 class FakeAgent:
     """Returns what laya.Agent.system_one returns for one choice question."""
 
-    def __init__(self, probs=None, abstain=False):
-        self.probs, self.abstain, self.calls = probs or {}, abstain, []
+    def __init__(self, probs=None):
+        self.probs, self.calls = probs or {}, []
 
-    def system_one(self, state, questions):
+    def system_one(self, state, questions, min_confidence=None):
         self.calls.append((state, questions))
         labels = questions["tool"]["criteria"]
         raw = [self.probs.get(l, 0.01) for l in labels]
@@ -31,8 +31,11 @@ class FakeAgent:
         answer = {"type": "choice", "choice": max(p, key=p.get), "probabilities": p,
                   "confidence": 0.5, "answer_confidence": max(p.values()),
                   "action": {"act_probability": 0.9}}
-        if self.abstain:  # what laya's apply_confidence_gate writes when min_confidence is set
-            answer.update(low_confidence=True, abstention="abstained", abstention_threshold=0.9)
+        if min_confidence is not None:  # laya's apply_confidence_gate; absent when no gate is passed
+            low = answer["answer_confidence"] < min_confidence
+            answer.update(abstention="abstained" if low else "passed", abstention_threshold=min_confidence)
+            if low:
+                answer["low_confidence"] = True
         return {"model": "laya-rl-agent", "answers": {"tool": answer},
                 "usage": {"input_tokens": 100, "output_tokens": 0, "state_tokens": 80,
                           "state_tokens_dropped": 0, "truncated": False, "truncated_questions": []}}
@@ -59,9 +62,11 @@ class LayaBackendTests(unittest.TestCase):
         self.assertEqual((q["type"], sorted(q["criteria"])), ("choice", ["s0/t0", "s1/t1", "s2/t2"]))
 
     def test_abstain_flag_gives_chosen_none_with_candidates(self):
-        agent = FakeAgent({"s0/t0": 0.9}, abstain=True)
+        # warden passes no gate (none ships), so a gated caller stands in to exercise the mapping.
+        agent = FakeAgent({"s0/t0": 0.4, "s1/t1": 0.3, "s2/t2": 0.3})
+        gated = mock.Mock(system_one=lambda st, q: agent.system_one(st, q, min_confidence=0.9))
         routing = _validate_routing({"semantic": {"enabled": True, "backend": "laya"}})
-        rank = lambda task, entries, **kw: semantic.laya_rank(task, entries, agent=agent)
+        rank = lambda task, entries, **kw: semantic.laya_rank(task, entries, agent=gated)
         with _no_m2v(), mock.patch.dict(semantic.BACKENDS, {"laya": (rank, lambda **kw: (True, "ok"))}):
             got = plan_route(_entries(3), "digging holes", None, routing, None)
         self.assertIsNone(got["chosen"])
@@ -82,6 +87,30 @@ class LayaBackendTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertTrue(set(names) <= {f"lex/l{i}" for i in range(5)} | {f"emb/e{i}" for i in range(5)})
         self.assertEqual(set(agent.calls[0][1]["tool"]["criteria"]), set(names))
+
+    def test_no_gate_is_passed_so_real_laya_never_abstains(self):
+        agent = FakeAgent({"s0/t0": 0.34, "s1/t1": 0.33, "s2/t2": 0.33})
+        with _no_m2v():
+            got = semantic.laya_rank("digging holes", _entries(3), agent=agent)
+        self.assertIsNone(got.abstain)
+
+    def test_partial_snapshot_raises_before_laya_loads(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            for f in ("rl_agent_config.json", "model.safetensors"):  # tokenizer/ and encoder/ missing
+                pathlib.Path(tmp, f).write_text("{}")
+            fake_laya = mock.Mock()
+            with mock.patch.object(semantic, "_snapshot", return_value=tmp), \
+                    mock.patch.dict(sys.modules, {"laya": fake_laya}), \
+                    mock.patch.dict(semantic._laya_slot, {"key": None, "agent": None}):
+                ok, why = semantic.laya_available("m", "r" * 8)
+            self.assertFalse(ok)
+            self.assertIn("FileNotFoundError", why)
+            fake_laya.Agent.assert_not_called()
+            with mock.patch.object(semantic, "_snapshot", return_value=tmp), \
+                    mock.patch.dict(semantic._laya_slot, {"key": None, "agent": None}), \
+                    self.assertRaisesRegex(FileNotFoundError, "tokenizer/tokenizer.json"):
+                semantic._laya_agent("m", "r")
 
     def test_no_candidates_skips_the_model(self):
         agent = FakeAgent()
