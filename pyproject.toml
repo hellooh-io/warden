@@ -23,6 +23,9 @@ classifiers = [
 ]
 dependencies = ["mcp>=2"]
 
+[project.optional-dependencies]
+semantic = ["model2vec>=0.10"]
+
 [project.urls]
 Homepage = "https://github.com/chris-asmussen/warden"
 Repository = "https://github.com/chris-asmussen/warden"
