@@ -164,6 +164,12 @@ class ServerToolTests(unittest.TestCase):
         self.assertEqual(got3["semantic"]["top_k"], 5)
         self.assertEqual(got3["mode"], "ask")  # a partial update keeps the other keys
 
+        asyncio.run(server.admin("set_routing", {"semantic": {"model": "m", "revision": "r", "tie_window": 0.1}}))
+        asyncio.run(server.admin("set_routing", {"semantic": {"enabled": False}}))
+        got4 = asyncio.run(server.admin("get_routing"))["semantic"]
+        self.assertEqual((got4["enabled"], got4["model"], got4["revision"], got4["tie_window"]),
+                         (False, "m", "r", 0.1))
+
     # -- admin: set_auto_start (persists, restart-gated, no live rebuild) --- #
     def test_admin_set_auto_start_persists_and_notes_restart(self):
         server = self.server

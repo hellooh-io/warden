@@ -3,6 +3,7 @@
 The gate runs only when model2vec is installed and the pinned snapshot is already
 in the local Hugging Face cache (read-only, no network).
 """
+import io
 import pathlib
 import sys
 import unittest
@@ -63,30 +64,49 @@ class SemanticRouteTests(unittest.TestCase):
         self.assertEqual(got["candidates"][1]["score"], 0.0001)
         self.assertEqual(got["chosen"]["server"], "s0")
 
-    def test_priority_wins_inside_tie_window(self):
+    def test_priority_does_not_override_unlisted_raw_top(self):
         got = _route(_entries(3), _routing(priority_order=["s1/t1"]), {"t0": 0.71, "t1": 0.68})
+        self.assertEqual(got["chosen"]["name"], "t0")
+        self.assertFalse(any("tie window" in r for c in got["candidates"] for r in c["reasons"]))
+
+    def test_priority_swaps_between_listed_entries_inside_window(self):
+        got = _route(_entries(3), _routing(priority_order=["s1/t1", "t0"]), {"t0": 0.71, "t1": 0.68})
         self.assertEqual(got["chosen"]["name"], "t1")
         self.assertIn("preferred within tie window 0.05 (priority_order #1)", got["chosen"]["reasons"])
         self.assertEqual(got["chosen"]["score"], 0.68)  # boosts never add to the score
         self.assertEqual(got["candidates"][0]["name"], "t0")
 
     def test_priority_loses_outside_tie_window(self):
-        got = _route(_entries(3), _routing(priority_order=["t1"]), {"t0": 0.71, "t1": 0.63})
+        got = _route(_entries(3), _routing(priority_order=["t1", "t0"]), {"t0": 0.71, "t1": 0.63})
         self.assertEqual(got["chosen"]["name"], "t0")
         self.assertFalse(any("tie window" in r for c in got["candidates"] for r in c["reasons"]))
 
     def test_earliest_priority_wins_among_tied(self):
-        got = _route(_entries(3), _routing(priority_order=["t2", "t1"]),
+        got = _route(_entries(3), _routing(priority_order=["t2", "t1", "t0"]),
                      {"t0": 0.70, "t1": 0.69, "t2": 0.68})
         self.assertEqual(got["chosen"]["name"], "t2")
 
-    def test_rule_prefer_wins_inside_window_when_context_matches(self):
+    def test_window_edge_is_inclusive_despite_float_error(self):
+        got = _route(_entries(2), _routing(priority_order=["t1", "t0"]), {"t0": 0.71, "t1": 0.66})
+        self.assertEqual(got["chosen"]["name"], "t1")
+
+    def test_rule_prefer_wins_over_unlisted_raw_top_inside_window(self):
         routing = _routing(rules=[{"when": {"extension": ["py"]}, "prefer": ["t1"]}])
         scores = {"t0": 0.50, "t1": 0.48}
         got = _route(_entries(2), routing, scores, context={"extension": "py"})
         self.assertEqual(got["chosen"]["name"], "t1")
         self.assertIn("preferred within tie window 0.05 (rule prefer)", got["chosen"]["reasons"])
         self.assertEqual(_route(_entries(2), routing, scores, context={"extension": "md"})["chosen"]["name"], "t0")
+
+    def test_rule_prefer_beats_priority_order(self):
+        routing = _routing(priority_order=["t0"], rules=[{"when": {"extension": ["py"]}, "prefer": ["t1"]}])
+        got = _route(_entries(2), routing, {"t0": 0.50, "t1": 0.48}, context={"extension": "py"})
+        self.assertEqual(got["chosen"]["name"], "t1")
+
+    def test_rule_prefer_loses_outside_window(self):
+        routing = _routing(rules=[{"when": {"extension": ["py"]}, "prefer": ["t1"]}])
+        got = _route(_entries(2), routing, {"t0": 0.50, "t1": 0.40}, context={"extension": "py"})
+        self.assertEqual(got["chosen"]["name"], "t0")
 
     def test_backend_abstain_returns_chosen_none(self):
         got = _route(_entries(7), _routing(), {"t0": 0.9}, abstain="laya abstained: out of distribution")
@@ -120,7 +140,8 @@ class SemanticRouteTests(unittest.TestCase):
 
 class FallbackTests(unittest.TestCase):
     def _lexical(self, routing):
-        return plan_route(_catalog(), "create a github issue", None, routing, None)
+        with mock.patch("sys.stderr", new_callable=io.StringIO):  # the once-per-process fallback warning
+            return plan_route(_catalog(), "create a github issue", None, routing, None)
 
     def test_semantic_absent_is_unchanged(self):
         base = _validate_routing({})
@@ -139,8 +160,22 @@ class FallbackTests(unittest.TestCase):
         self.assertTrue(last.startswith("semantic unavailable: ") and last.endswith("; lexical fallback"), last)
         self.assertIn(why_part, last)
 
-    def test_disabled_falls_back_with_reason(self):
-        self._assert_fallback(_routing({"enabled": False}), "disabled")
+    def test_disabled_is_identical_to_absent(self):
+        with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            got = plan_route(_catalog(), "create a github issue", None, _routing({"enabled": False}), None)
+        self.assertEqual(got, self._lexical(_validate_routing({})))
+        self.assertEqual(err.getvalue(), "")
+
+    def test_non_finite_score_falls_back(self):
+        with mock.patch.dict(semantic.BACKENDS, _backend({"create_issue": float("nan")})):
+            self._assert_fallback(_routing(), "non-finite")
+
+    def test_fallback_warns_once_on_stderr(self):
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "why-once-xyz"))}), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            plan_route(_catalog(), "zzz no match", None, _routing(), None)  # zero candidates
+            plan_route(_catalog(), "zzz no match", None, _routing(), None)
+        self.assertEqual(err.getvalue(), "warden: semantic unavailable: why-once-xyz; lexical fallback\n")
 
     def test_unavailable_falls_back_with_reason(self):
         with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "no weights"))}):

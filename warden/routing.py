@@ -4,7 +4,9 @@ Pure stdlib module (no ``mcp`` import) mirroring ``registry``/``migrate``: the
 server and CLI are thin wrappers over this. The ``routing`` block lives in the
 JSON registry next to ``mcp_servers`` / ``skill_dirs`` / ``migrations``.
 """
+import math
 import pathlib
+import sys
 from fnmatch import fnmatch
 
 from . import semantic
@@ -20,6 +22,8 @@ DEFAULT_ROUTING = {"mode": "auto", "priority_order": [], "exclude": [], "rules":
 
 # model/revision stay unset unless given, so each backend uses its own pinned default.
 SEMANTIC_DEFAULTS = {"enabled": False, "backend": "model2vec", "tie_window": 0.05, "top_k": 5}
+
+_warned = set()  # fallback reasons already reported on stderr this process
 
 
 # --------------------------------------------------------------------------- #
@@ -118,6 +122,8 @@ def _validate_semantic(block) -> dict:
         raise ValueError("routing.semantic.enabled must be a boolean")
     if out["backend"] not in ("model2vec", "laya"):
         raise ValueError(f"routing.semantic.backend must be 'model2vec' or 'laya', got {out['backend']!r}")
+    if ("model" in out) != ("revision" in out):
+        raise ValueError("routing.semantic.model and routing.semantic.revision must be set together")
     for key in ("model", "revision"):
         if key in out and not isinstance(out[key], str):
             raise ValueError(f"routing.semantic.{key} must be a string")
@@ -234,6 +240,10 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
             catalog, task, routing["semantic"], excluded, prefer_names, priority_order, resolved_mode)
         if result is not None:
             return result
+        if fallback and fallback not in _warned:
+            # The result shape has no top-level reason, and a zero-candidate result has nowhere to carry it.
+            _warned.add(fallback)
+            print(f"warden: semantic unavailable: {fallback}; lexical fallback", file=sys.stderr)
 
     candidates = []
     for entry in catalog:
@@ -296,7 +306,7 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
     """``(result, None)`` from the semantic backend, or ``(None, why)`` to fall back
     to lexical. Never raises: any failure in the semantic stage is a ``why``."""
     if not sem["enabled"]:
-        return None, "disabled in routing.semantic"
+        return None, None  # disabled behaves exactly like an absent block
     try:
         backend = sem["backend"]
         if backend not in semantic.BACKENDS:
@@ -309,6 +319,8 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
 
         ranked = rank(task, [e for e in catalog if not _matches(excluded, e)], **kwargs)
         abstain = getattr(ranked, "abstain", None)
+        if not all(math.isfinite(raw) for raw, _ in ranked):
+            raise ValueError("backend returned a non-finite score")
         top = sorted(ranked, key=lambda p: p[0], reverse=True)[: sem["top_k"]]  # no floor
 
         candidates = []
@@ -322,31 +334,30 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
             candidates.append(cand)
 
         # Tie-break on raw scores: config preference decides only near-ties and never
-        # adds to a score, so a clear semantic winner always stands.
+        # adds to a score, so a clear semantic winner always stands. A context-matched
+        # rule prefer wins anywhere in the window; priority_order applies only when the
+        # raw top is itself listed, and then the earliest listed entry in the window wins.
         winner = 0
         tw = sem["tie_window"]
-        window = [i for i, (raw, _) in enumerate(top) if top[0][0] - raw <= tw]
+        window = [i for i, (raw, _) in enumerate(top) if round(top[0][0] - raw, 9) <= tw]
 
-        def _pref(i):
-            entry = top[i][1]
-            index = _priority_index(entry, priority_order)
-            return (not _matches(prefer_names, entry), len(priority_order) if index is None else index, i)
+        def _pindex(i):
+            index = _priority_index(top[i][1], priority_order)
+            return len(priority_order) if index is None else index
 
-        if len(window) > 1:
-            best = min(window, key=_pref)
-            entry = top[best][1]
-            index = _priority_index(entry, priority_order)
-            if _matches(prefer_names, entry):
-                why = "rule prefer"
-            elif index is not None:
-                why = f"priority_order #{index + 1}"
-            else:
-                why = None
-            if why:
-                winner = best
-                candidates[best]["reasons"].append(f"preferred within tie window {tw:g} ({why})")
+        preferred = [i for i in window if _matches(prefer_names, top[i][1])]
+        listed = [i for i in window if _priority_index(top[i][1], priority_order) is not None]
+        why = None
+        if preferred:
+            winner, why = min(preferred, key=lambda i: (_pindex(i), i)), "rule prefer"
+        elif listed and listed[0] == 0:
+            winner = min(listed, key=lambda i: (_pindex(i), i))
+            why = f"priority_order #{_pindex(winner) + 1}"
+        if why and len(window) > 1:
+            candidates[winner]["reasons"].append(f"preferred within tie window {tw:g} ({why})")
 
         single_option = len(candidates) == 1
+        # Abstain with one candidate gives single_option true and chosen None.
         if abstain:  # only a backend's own flag (laya); model2vec never abstains
             chosen = None
         elif single_option:

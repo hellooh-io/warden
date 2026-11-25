@@ -189,6 +189,8 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         for key in ("mode", "priority_order", "exclude", "rules", "semantic"):
             if key in params:
                 block[key] = params[key]
+        if isinstance(params.get("semantic"), dict):  # merge, so a toggle keeps model/revision/tie_window
+            block["semantic"] = {**_routing.load_routing(reg).get("semantic", {}), **params["semantic"]}
         _routing.save_routing(reg, block)
         return _routing.load_routing(reg)
     if action == "register_mcp":

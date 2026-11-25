@@ -165,7 +165,8 @@ class SemanticConfigTests(unittest.TestCase):
         self.assertEqual(_validate_routing({"semantic": block})["semantic"], block)
 
     def test_invalid_blocks_raise(self):
-        for bad in ("on", {"enabled": "yes"}, {"backend": "bert"}, {"model": 3}, {"revision": None},
+        for bad in ("on", {"enabled": "yes"}, {"backend": "bert"}, {"model": 3, "revision": "r"}, {"model": "m", "revision": None},
+                    {"model": "m"}, {"revision": "r"},
                     {"tie_window": 1.5}, {"tie_window": -0.1}, {"tie_window": True},
                     {"top_k": 0}, {"top_k": 21}, {"top_k": 2.0}, {"top_k": True}, {"floor": 0.1}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
