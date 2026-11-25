@@ -16,8 +16,9 @@ this goal. This document changes over time. Open an issue to propose a change.
     sensitive, and far heavier (about 850 MB plus torch). Calibrated abstain is not delivered: the typed-decisions
     checkpoint has no native abstain or out-of-distribution flag, only a
     `min_confidence` gate with no shipped threshold.
-  - Next lever for web search accuracy: per-tool description normalization
-    (an `admin` description override).
+  - Done: per-tool description normalization (`routing.descriptions`, set
+    with `warden routing describe` or `admin` `set_routing`). A measured
+    example on the web catalog took model2vec from 5/8 to 8/8.
 - 0.4.0 — opt-in `auto_start` for Skills. A Skill flagged `auto_start` has its
   full text folded into warden's MCP server instructions, so the client loads it
   at every session start. This supports a Skill that only works when it is always

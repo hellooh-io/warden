@@ -59,6 +59,22 @@ class CliTests(unittest.TestCase):
             self.assertEqual(block["rules"][0]["when"]["extension"], ["tsx", "jsx"])
             self.assertEqual(block["rules"][0]["prefer"], ["gh.create_issue"])
 
+    def test_routing_describe_set_and_clear(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(tmp)
+            self.assertEqual(run(["routing", "describe", "keenable/search_web_pages", "look up facts"], env=env), 0)
+            self.assertEqual(run(["routing", "describe", "fetch", "read a page"], env=env), 0)
+            self.assertEqual(self._show(env)["descriptions"],
+                             {"keenable/search_web_pages": "look up facts", "fetch": "read a page"})
+            self.assertEqual(run(["routing", "describe", "fetch", "--clear"], env=env), 0)
+            self.assertEqual(self._show(env)["descriptions"], {"keenable/search_web_pages": "look up facts"})
+            self.assertEqual(run(["routing", "describe", "keenable/search_web_pages", "--clear"], env=env), 0)
+            self.assertNotIn("descriptions", self._show(env))
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(run(["routing", "describe", "x", ""], env=env), 2)
+            self.assertIn("non-empty strings", err.getvalue())
+
     def test_routing_prefer_dedupes(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = self._env(tmp)

@@ -47,6 +47,11 @@ def build_parser():
     pf.add_argument("names", nargs="+", help="append to priority_order (order-preserving, deduped)")
     ex = rtsub.add_parser("exclude")
     ex.add_argument("names", nargs="+", help="append to exclude (order-preserving, deduped)")
+    ds = rtsub.add_parser("describe", help="override a tool's description for routing only")
+    ds.add_argument("name", help="bare name or server/name")
+    dsg = ds.add_mutually_exclusive_group(required=True)
+    dsg.add_argument("text", nargs="?", default=None)
+    dsg.add_argument("--clear", action="store_true")
     ar = rtsub.add_parser("add-rule")
     ar.add_argument("--ext", nargs="*", default=None)
     ar.add_argument("--glob", default=None)
@@ -184,7 +189,7 @@ def _run_routing(args, reg) -> int:
     from .routing import load_routing, save_routing
     sub = args.routing_cmd
     if sub is None:
-        print("usage: warden routing {show,set-mode,prefer,exclude,add-rule,semantic}", file=sys.stderr)
+        print("usage: warden routing {show,set-mode,prefer,exclude,describe,add-rule,semantic}", file=sys.stderr)
         return 2
     block = load_routing(reg)  # validated, defaults filled
     if sub == "show":
@@ -198,6 +203,18 @@ def _run_routing(args, reg) -> int:
     if sub == "exclude":
         block["exclude"] = _dedupe(block["exclude"] + args.names)
         save_routing(reg, block); print(f"exclude: {block['exclude']}"); return 0
+    if sub == "describe":
+        descs = dict(block.get("descriptions") or {})
+        if args.clear:
+            descs.pop(args.name, None)
+        else:
+            descs[args.name] = args.text
+        block["descriptions"] = descs
+        try:
+            save_routing(reg, block)
+        except ValueError as exc:
+            print(f"routing describe: {exc}", file=sys.stderr); return 2
+        print(f"descriptions: {json.dumps(descs)}"); return 0
     if sub == "add-rule":
         # `--ext` with no values (args.ext == []) means the flag was typed but
         # empty; treat it as an error rather than silently dropping the selector.

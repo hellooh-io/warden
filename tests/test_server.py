@@ -159,6 +159,13 @@ class ServerToolTests(unittest.TestCase):
         got2 = asyncio.run(server.admin("get_routing"))
         self.assertEqual(got2["priority_order"], ["gh.x"])
 
+        asyncio.run(server.admin("set_routing", {"descriptions": {"gh/x": "make an issue"}}))
+        got_d = asyncio.run(server.admin("get_routing"))
+        self.assertEqual(got_d["descriptions"], {"gh/x": "make an issue"})
+        self.assertEqual(got_d["priority_order"], ["gh.x"])  # whole-key replace, other keys kept
+        asyncio.run(server.admin("set_routing", {"descriptions": {}}))
+        self.assertNotIn("descriptions", asyncio.run(server.admin("get_routing")))
+
         asyncio.run(server.admin("set_routing", {"semantic": {"enabled": True}}))
         got3 = asyncio.run(server.admin("get_routing"))
         self.assertEqual(got3["semantic"]["top_k"], 5)
