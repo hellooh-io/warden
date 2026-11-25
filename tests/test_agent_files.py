@@ -13,9 +13,14 @@ class AgentFilesTests(unittest.TestCase):
         self.assertLess(block.index("`route`"), block.index("`search`"))
 
     def test_block_tells_agent_how_to_handle_null_choice(self):
-        block = A.capability_block()
-        self.assertIn("`chosen: null` with candidates", block)
-        self.assertIn("pick one of the\n   candidates, or call `search`", block)
+        block = " ".join(A.capability_block().split())
+        self.assertIn("It may return `chosen: null`. Then pick one of the candidates, "
+                      "if any, or call `search`.", block)
+
+    def test_readme_copy_matches_block(self):
+        readme = pathlib.Path(__file__).resolve().parent.parent / "README.md"
+        inner = A.capability_block().split("\n", 1)[1].rsplit("\n", 1)[0]  # drop the markers
+        self.assertIn(" ".join(inner.split()), " ".join(readme.read_text().split()))
 
     def test_insert_into_empty_is_detectable(self):
         out = A.insert_block("")
