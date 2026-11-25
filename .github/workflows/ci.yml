@@ -25,3 +25,30 @@ jobs:
           pip install -e .
       - name: Run tests
         run: python -m unittest discover -s tests -v
+
+  semantic:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install (with the semantic extra)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[semantic]"
+      - name: Read the pinned model revision
+        id: pin
+        run: python -c "from warden import semantic; print('revision=' + semantic.DEFAULT_REVISION)" >> "$GITHUB_OUTPUT"
+      - name: Cache the Hugging Face weights
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: hf-potion-base-32M-${{ steps.pin.outputs.revision }}
+      - name: Download the pinned weights
+        run: warden semantic download
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Run the route eval
+        run: warden semantic eval

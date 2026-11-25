@@ -19,8 +19,9 @@ servers and Skills. The agent sees only 5 tools:
   MCP servers and Skills out of Claude Code. The changes are immediate, and you
   do not restart the server. Refer to [The `admin` tool](#the-admin-tool).
 - `route(task, context=None, mode=None)` — This tool selects the best tool or
-  Skill for a task. It ranks the candidates and returns the best one. It does
-  not run the tool. Refer to [Routing](#routing).
+  Skill for a task. It ranks the candidates and returns the best one. It may
+  return `chosen: null`; then pick one of the candidates, if any, or call
+  `search`. It does not run the tool. Refer to [Routing](#routing).
 
 At start, warden connects one time to each MCP server in the
 configuration and gets its tools with `list_tools`. It also reads each Skill
@@ -166,6 +167,9 @@ subcommand is `serve`.
 | `warden routing prefer <name...>` | Adds names to `priority_order`. |
 | `warden routing exclude <name...>` | Adds names to `exclude`. |
 | `warden routing add-rule --ext <e...> \| --glob <g> [--prefer <n...>] [--exclude <n...>]` | Adds a per-file routing rule. |
+| `warden routing semantic <on\|off> [--backend model2vec\|laya] [--tie-window <f>] [--top-k <n>]` | Turns semantic routing on or off. Other semantic settings are kept. Refer to [Semantic routing](#semantic-routing-optional). |
+| `warden semantic download [--backend model2vec\|laya]` | Fetches the pinned model weights. It prints the path to stderr. |
+| `warden semantic eval [--backend model2vec\|laya]` | Runs the route eval set through lexical and each available backend. It needs a source checkout. It exits 1 when a semantic backend misses a shovel case, and 2 when it cannot run (no backend available, an unknown or unavailable backend, or not a source checkout). |
 | `warden auto-start list` | Prints the Skills that load at every session start. |
 | `warden auto-start add <name...>` | Marks Skills to load at every session start. Restart the client to apply. |
 | `warden auto-start remove <name...>` | Stops the Skills from loading at every session start. |
@@ -192,8 +196,9 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
   Each target is an array of names or keys, or the text `"all"`.
 - `restore` — `params: {id}`.
 - `get_routing` — returns the routing configuration.
-- `set_routing` — `params: {mode?, priority_order?, exclude?, rules?}`. It
-  changes the routing configuration. Refer to [Routing](#routing).
+- `set_routing` — `params: {mode?, priority_order?, exclude?, rules?,
+  semantic?}`. It changes the routing configuration. `semantic` merges onto the
+  stored block, and a `null` value clears a key. Refer to [Routing](#routing).
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
   [Always-on Skills](#always-on-skills-auto_start).
@@ -215,7 +220,11 @@ calls `call_tool` or `use_skill` on the result.
   warden returns it directly and does not rank.
 
 The result is `{"mode", "single_option", "chosen", "candidates"}`. Each
-candidate has a `name`, a `score`, and `reasons`.
+candidate has a `name`, a `score`, and `reasons`, plus a `server` for a tool (a
+Skill has none). `chosen` is `null` when nothing matches, and in `ask` mode
+when there is more than one candidate. An abstaining backend (laya, planned) can
+also return `null` with candidates. Then pick one of the candidates, if any, or
+call `search`.
 
 Routing rules live in the configuration (the `routing` block). warden reads
 them at each call, so a change takes effect immediately.
@@ -229,6 +238,13 @@ them at each call, so a change takes effect immediately.
   context, warden skips the context rules and uses `priority_order` and
   `exclude` only.
 
+A name in `priority_order`, `exclude`, or a rule's `prefer` or `exclude` is a
+bare name (`search`) or a server-qualified name (`tinyfish/search`). Use the
+qualified form when two servers have a tool with the same name. A Skill has no
+server, so it matches on its bare name only. A bare name that holds a `/` also
+matches the qualified form: `a/b` matches a tool named `a/b` and tool `b` on
+server `a`.
+
 Set the rules with the CLI or the `admin` `set_routing` action:
 
 ```bash
@@ -238,6 +254,91 @@ warden routing exclude legacy-linter
 warden routing add-rule --ext tsx --prefer ts-tools
 warden routing show
 ```
+
+### Semantic routing (optional)
+
+Lexical routing needs the task to share words with the tool description.
+"putting in some tulip bulbs" shares no words with a gardening trowel, so the
+lexical scorer finds nothing. The opt-in semantic stage ranks by embedding
+similarity in the warden process instead. The base install stays `mcp` only.
+
+```bash
+pip install -e ".[semantic]"     # from a source checkout
+warden semantic download         # fetches the pinned weights, prints the path to stderr
+warden routing semantic on       # writes routing.semantic, prints the block
+warden routing show
+```
+
+The `semantic` extra installs model2vec. Beyond what `mcp` already brings, it
+adds numpy, huggingface-hub, tokenizers, safetensors, hf-xet, filelock, fsspec,
+packaging, PyYAML, tqdm, Jinja2, MarkupSafe, joblib and cloudpickle.
+
+The `routing.semantic` block:
+
+```json
+"semantic": {"enabled": true, "backend": "model2vec", "tie_window": 0.05, "top_k": 5}
+```
+
+- `enabled` — `false` behaves exactly like no `semantic` block.
+- `backend` — `"model2vec"` (the default) or `"laya"` (see below).
+- `model` and `revision` — optional, and set together or not at all. The default
+  pin is `minishlab/potion-base-32M` at revision
+  `1e5a03f8eeb2c98b928fbbd846f22f816360919f`. `warden semantic download` fetches
+  only the default pin, so a custom model must already be in the Hugging Face
+  cache.
+- `tie_window` — a number in [0, 1], default 0.05. See the tie-break below.
+- `top_k` — an integer from 1 to 20, default 5. Semantic results never hold more
+  candidates than this. There is no score floor: correct picks can score as low
+  as 0.014.
+
+Each semantic candidate's `score` is the raw similarity, rounded to 4 places,
+and its `reasons` read `semantic 0.71 (model2vec)`.
+
+**Tie-break.** Configuration decides only near-ties: candidates within
+`tie_window` of the top raw score. A context-matched rule `prefer` wins anywhere
+in the window. `priority_order` reorders a near-tie only when the raw top is
+itself in `priority_order`; then the earliest listed entry in the window wins.
+Outside the window the raw top always wins. Preferences never add to a score, so
+a clear semantic winner always stands. The winner's reasons add, for example,
+`preferred within tie window 0.05 (priority_order #1)`.
+
+**Fallback.** `route()` reads weights only from the local Hugging Face cache
+(`warden semantic download` fills it). When semantic routing is enabled but cannot run (the
+extra is missing, the weights are missing, the backend is not in this build, or
+the backend raises), `route()` uses the lexical path. It adds `semantic
+unavailable: <why>; lexical fallback` to the candidate reasons and prints a
+warning to stderr once per reason. It never raises to the caller, and it never
+writes to stdout.
+
+**Measured accuracy.** `warden semantic eval` runs each catalog under its locked
+routing config, so the lexical numbers are under that config too. Each catalog
+has 8 cases. The eval exits 1 when a semantic backend misses a shovel case, and
+2 when it cannot run.
+
+| scorer | shovels | web search |
+| --- | --- | --- |
+| lexical | 3/8 | 2/8 |
+| model2vec `potion-base-32M` | 8/8 | 5/8 |
+
+The model2vec web misses:
+
+- "summarize the article at this link" picks TinyFish `fetch_content`, not
+  Keenable `fetch_page_content`.
+- "read this React single-page app" picks `run_web_automation`, not
+  `fetch_content`.
+- "cited multi-source report" picks Keenable `search_web_pages`, not
+  `run_deep_research`.
+
+**Limits.** Similarity is not understanding. Static embeddings ignore word order
+and negation. Long, overlapping descriptions (the web search tools) keep the top
+scores within a few hundredths, so the right tool can lose. A low score does not
+mean a wrong pick, so model2vec never abstains.
+
+**laya backend (planned, unverified).** `--backend laya` is accepted by the CLI
+and the config, but no laya backend is in this build yet: `warden semantic
+download --backend laya` refuses, and `route()` falls back to lexical with the
+reason. It is planned as the path to better web search accuracy and a calibrated
+abstain (`chosen: null` with candidates).
 
 ## Always-on Skills (auto_start)
 
@@ -326,7 +427,8 @@ opt-in override to this limitation, for the few Skills that need it.
 your agent-instruction file (`CLAUDE.md`, `AGENTS.md`, or `GEMINI.md`). It asks
 for the scope (user, project, or local) and for the file, and it writes only
 after you confirm. A second run replaces the block in place. `warden init
---remove` strips it again.
+--remove` strips it again. If you ran `warden init` before `route` could return
+`chosen: null`, run it again to get the current block.
 
 ```bash
 warden init                 # interactive: asks the scope and the file
@@ -344,6 +446,8 @@ that a capability is not available, use warden first:
 
 1. Call `route` with a short description of the task. Add the current file
    path if you have one. `route` returns the best tool or Skill to use.
+   It may return `chosen: null`. Then pick one of the candidates, if
+   any, or call `search`.
 2. Or call `search` to find a capability by keyword.
 3. Then call `call_tool` or `use_skill` on the result.
 ```
@@ -357,7 +461,8 @@ python3 -m unittest discover -s tests -v
 `tests.test_search` and `tests.test_config` are self-contained and need no other
 software. `tests.test_integration` runs the full server through stdio MCP. It
 uses a test MCP server and a test skill, and it needs `mcp`. If `mcp` is not
-installed, this test skips automatically.
+installed, this test skips automatically. The real-model semantic tests need
+the `semantic` extra and the downloaded weights; without them they skip.
 
 ## Design notes
 
