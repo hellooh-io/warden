@@ -21,6 +21,10 @@ this goal. This document changes over time. Open an issue to propose a change.
   - Done: per-tool description normalization (`routing.descriptions`, set
     with `warden routing describe` or `admin` `set_routing`). A measured
     example on the web catalog took model2vec from 5/8 to 8/8.
+  - Changed: a routing name with `/` is read as `server/name`. A tool whose own
+    name contains `/` must now be listed as `server/name` (`x/a/b`); a bare
+    `a/b` no longer matches it. `route` adds a top-level `reason` when the
+    semantic stage falls back.
 - 0.4.0 — opt-in `auto_start` for Skills. A Skill flagged `auto_start` has its
   full text folded into warden's MCP server instructions, so the client loads it
   at every session start. This supports a Skill that only works when it is always

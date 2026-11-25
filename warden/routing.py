@@ -199,11 +199,15 @@ def _rule_matches(rule, context) -> bool:
 
 
 def _routing_names(entry):
-    """Names a routing list may use for ``entry``: the bare name, plus
-    ``server/name`` when the entry has a server (a skill never forms ``None/<name>``)."""
+    """Names a routing list may use for ``entry``: ``server/name`` when the entry has a
+    server, plus the bare name unless it holds a ``/`` (so ``a/b`` never means tool
+    ``a/b`` on another server; that one is ``x/a/b``). A skill has its bare name only."""
     name = entry.get("name", "")
     server = entry.get("server")
-    return (name,) if server is None else (name, f"{server}/{name}")
+    if server is None:
+        return (name,)
+    qualified = f"{server}/{name}"
+    return (qualified,) if "/" in name else (name, qualified)
 
 
 def _matches(names, entry) -> bool:
@@ -252,17 +256,18 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     excluded = global_exclude | rule_excluded
     resolved_mode = mode if mode is not None else routing.get("mode", "auto")
 
-    fallback = None
+    fallback = msg = None
     if routing.get("semantic") is not None:
         result, fallback, warn_key = _semantic_route(
             catalog, task, routing["semantic"], excluded, prefer_names, priority_order, resolved_mode)
         if result is not None:
             return result
+        if fallback:
+            msg = f"semantic unavailable: {fallback}; lexical fallback"
         if fallback and warn_key not in _warned:
-            # The result shape has no top-level reason, and a zero-candidate result has nowhere to carry it.
             _warned.add(warn_key)
             try:
-                print(f"warden: semantic unavailable: {fallback}; lexical fallback", file=sys.stderr)
+                print(f"warden: {msg}", file=sys.stderr)
             except OSError:
                 pass
 
@@ -286,8 +291,8 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
         if cboost:
             reasons.append(f"rule prefer (+{cboost})")
 
-        if fallback:
-            reasons.append(f"semantic unavailable: {fallback}; lexical fallback")
+        if msg:
+            reasons.append(msg)
 
         cand = {"type": entry.get("type"), "name": name, "score": total, "reasons": reasons}
         if entry.get("server") is not None:
@@ -315,12 +320,15 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
         chosen = candidates[0] if candidates else None
         result_candidates = candidates
 
-    return {
+    out = {
         "mode": resolved_mode,
         "single_option": single_option,
         "chosen": chosen,
         "candidates": result_candidates,
     }
+    if msg:  # only when semantic was enabled and fell back; also covers zero candidates
+        out["reason"] = msg
+    return out
 
 
 def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, mode):
@@ -416,6 +424,8 @@ def render_route(result) -> str:
     if result.get("single_option"):
         header += " (single option)"
     lines = [header]
+    if result.get("reason"):
+        lines.append(f"reason: {result['reason']}")
 
     chosen = result.get("chosen")
     lines.append(f"chosen: {_render_candidate(chosen)}" if chosen else "chosen: none")

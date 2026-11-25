@@ -14,7 +14,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.test_routing import _catalog
 from warden import semantic
-from warden.routing import _validate_routing, plan_route
+from warden.routing import _validate_routing, plan_route, render_route
 
 HAVE_M2V = semantic.available()[0]
 
@@ -224,6 +224,28 @@ class FallbackTests(unittest.TestCase):
         with mock.patch.dict(semantic.BACKENDS):
             del semantic.BACKENDS["laya"]
             self._assert_fallback(_routing({"backend": "laya"}), "backend 'laya'")
+
+    def test_fallback_sets_top_level_reason_even_with_no_candidates(self):
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "why-top-xyz"))}):
+            empty = self._lexical_task(_routing(), "zzz no match")
+            hit = self._lexical(_routing())
+        msg = "semantic unavailable: why-top-xyz; lexical fallback"
+        self.assertEqual(empty, {"mode": "auto", "single_option": False, "chosen": None,
+                                 "candidates": [], "reason": msg})
+        self.assertEqual(hit["reason"], msg)
+        self.assertEqual(hit["chosen"]["reasons"][-1], msg)  # per-candidate reason kept
+        self.assertIn(f"reason: {msg}", render_route(empty))
+
+    def test_no_reason_when_absent_disabled_or_semantic_ran(self):
+        for routing in (_validate_routing({}), _routing({"enabled": False})):
+            self.assertNotIn("reason", self._lexical_task(routing, "zzz no match"))
+            self.assertNotIn("reason", self._lexical(routing))
+        self.assertNotIn("reason", _route(_entries(2), _routing(), {"t0": 0.9}))
+        self.assertNotIn("reason:", render_route(self._lexical(_validate_routing({}))))
+
+    def _lexical_task(self, routing, task):
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            return plan_route(_catalog(), task, None, routing, None)
 
     def test_model_and_revision_are_passed_through(self):
         calls = []
