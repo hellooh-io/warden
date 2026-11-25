@@ -294,3 +294,126 @@ class CliTests(unittest.TestCase):
             rc = run(["restore", "--id", mig_id, "--home", str(home)], env=env)
             self.assertEqual(rc, 0)
             self.assertEqual(json.loads((home / ".claude" / "settings.json").read_text()), before)
+
+
+from unittest import mock
+from tests.fixtures.route_eval import CATALOGS, qualified
+from warden import semantic
+
+_EXPECTED = {c["task"]: c["expected"] for cat in CATALOGS.values() for c in cat["cases"]}
+
+
+def _oracle_rank(task, entries, **kw):
+    """Fake backend that always ranks the expected pick first."""
+    return sorted(((1.0 if qualified(e) == _EXPECTED[task] else 0.0, e) for e in entries),
+                  key=lambda p: p[0], reverse=True)
+
+
+def _first_rank(task, entries, **kw):
+    """Fake backend that always ranks the first entry top: misses most shovel cases."""
+    return [(1.0 - i * 0.5, e) for i, e in enumerate(entries)]
+
+
+def _fake_backends(rank, ok=True, why="ok"):
+    return mock.patch.dict(semantic.BACKENDS, {"model2vec": (rank, lambda **kw: (ok, why))}, clear=True)
+
+
+class SemanticCliTests(unittest.TestCase):
+    def _env(self, tmp):
+        cfg = pathlib.Path(tmp) / "cfg" / "config.json"
+        return {"WARDEN_CONFIG": str(cfg), "WARDEN_HOME": str(pathlib.Path(tmp) / "cfg")}
+
+    def _run(self, argv, env=None):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = run(argv, env=env or {})
+        return rc, out.getvalue(), err.getvalue()
+
+    def _sem(self, env):
+        rc, out, _ = self._run(["routing", "show"], env)
+        return json.loads(out).get("semantic")
+
+    def test_routing_semantic_on_writes_block_with_flags(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(tmp)
+            rc, _, _ = self._run(["routing", "semantic", "on", "--tie-window", "0.1", "--top-k", "3"], env)
+            self.assertEqual(rc, 0)
+            self.assertEqual(self._sem(env), {"enabled": True, "backend": "model2vec",
+                                              "tie_window": 0.1, "top_k": 3})
+
+    def test_routing_semantic_off_keeps_settings_and_on_merges(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(tmp)
+            self._run(["routing", "prefer", "a"], env)
+            self._run(["routing", "semantic", "on", "--top-k", "3"], env)
+            self.assertEqual(self._run(["routing", "semantic", "off"], env)[0], 0)
+            sem = self._sem(env)
+            self.assertEqual((sem["enabled"], sem["top_k"]), (False, 3))
+            self._run(["routing", "semantic", "on", "--backend", "laya"], env)
+            sem = self._sem(env)
+            self.assertEqual((sem["enabled"], sem["top_k"], sem["backend"]), (True, 3, "laya"))
+            rc, out, _ = self._run(["routing", "show"], env)
+            self.assertEqual(json.loads(out)["priority_order"], ["a"])
+
+    def test_routing_semantic_invalid_value_exits_2(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            env = self._env(tmp)
+            rc, _, err = self._run(["routing", "semantic", "on", "--tie-window", "2"], env)
+            self.assertEqual(rc, 2)
+            self.assertIn("tie_window", err)
+            self.assertIsNone(self._sem(env))
+
+    def test_routing_semantic_rejects_unknown_state(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            run(["routing", "semantic", "maybe"], env={})
+
+    def test_download_prints_path_to_stderr_only(self):
+        with mock.patch.object(semantic, "download", return_value="/fake/snapshot") as dl:
+            rc, out, err = self._run(["semantic", "download"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, "")
+        self.assertIn("/fake/snapshot", err)
+        dl.assert_called_once_with(semantic.DEFAULT_MODEL, semantic.DEFAULT_REVISION)
+
+    def test_download_laya_not_available(self):
+        with mock.patch.object(semantic, "download") as dl:
+            rc, out, err = self._run(["semantic", "download", "--backend", "laya"])
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("not available", err)
+        dl.assert_not_called()
+
+    def test_eval_passes_with_oracle_backend(self):
+        with _fake_backends(_oracle_rank):
+            rc, out, _ = self._run(["semantic", "eval"])
+        self.assertEqual(rc, 0)
+        self.assertIn("== shovels ==", out)
+        self.assertIn("== web_search ==", out)
+        self.assertIn("accuracy model2vec: 8/8", out)
+        self.assertIn("accuracy lexical: 3/8", out)
+
+    def test_eval_shovel_miss_exits_1(self):
+        with _fake_backends(_first_rank):
+            rc, out, err = self._run(["semantic", "eval"])
+        self.assertEqual(rc, 1)
+        self.assertIn("FAIL", out)
+        self.assertIn("shovel gate", err)
+
+    def test_eval_missing_weights_exits_2(self):
+        why = "weights for x not downloaded or incomplete (run: warden semantic download)"
+        for argv in (["semantic", "eval"], ["semantic", "eval", "--backend", "model2vec"]):
+            with _fake_backends(_oracle_rank, ok=False, why=why):
+                rc, out, err = self._run(argv)
+            self.assertEqual(rc, 2)
+            self.assertIn("warden semantic download", err)
+
+    def test_eval_laya_not_available(self):
+        with _fake_backends(_oracle_rank):
+            rc, _, err = self._run(["semantic", "eval", "--backend", "laya"])
+        self.assertEqual(rc, 2)
+        self.assertIn("not available", err)
+
+    def test_eval_fixture_missing_exits_2(self):
+        with mock.patch("warden.cli._eval_fixture_path", return_value=pathlib.Path("/nonexistent/route_eval.py")):
+            rc, _, err = self._run(["semantic", "eval"])
+        self.assertEqual(rc, 2)
+        self.assertIn("source checkout", err)

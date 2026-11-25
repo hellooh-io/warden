@@ -4,6 +4,8 @@ from .claude_env import ClaudeEnv
 from .config import writable_config_path
 from . import migrate as M
 
+BACKEND_CHOICES = ("model2vec", "laya")
+
 def build_parser():
     p = argparse.ArgumentParser(prog="warden")
     sub = p.add_subparsers(dest="cmd")
@@ -51,6 +53,18 @@ def build_parser():
     ar.add_argument("--glob", default=None)
     ar.add_argument("--prefer", nargs="*", default=None)
     ar.add_argument("--exclude", nargs="*", default=None)
+    rs = rtsub.add_parser("semantic", help="turn semantic routing on or off (other settings are kept)")
+    rs.add_argument("state", choices=["on", "off"])
+    rs.add_argument("--backend", choices=list(BACKEND_CHOICES), default=None)
+    rs.add_argument("--tie-window", type=float, default=None)
+    rs.add_argument("--top-k", type=int, default=None)
+
+    se = sub.add_parser("semantic")
+    sesub = se.add_subparsers(dest="semantic_cmd")
+    sd = sesub.add_parser("download", help="fetch the pinned weights (path printed to stderr)")
+    sd.add_argument("--backend", choices=list(BACKEND_CHOICES), default="model2vec")
+    sv = sesub.add_parser("eval", help="run the route eval set (needs a source checkout)")
+    sv.add_argument("--backend", choices=list(BACKEND_CHOICES), default=None)
     return p
 
 def _now():
@@ -87,6 +101,8 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         from .server import mcp, apply_startup_instructions
         apply_startup_instructions()  # fold auto_start Skills in before the client reads instructions
         mcp.run(); return 0
+    if cmd == "semantic":
+        return _run_semantic(args)
     if cmd == "init":
         init_home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
         init_cwd = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
@@ -169,7 +185,7 @@ def _run_routing(args, reg) -> int:
     from .routing import load_routing, save_routing
     sub = args.routing_cmd
     if sub is None:
-        print("usage: warden routing {show,set-mode,prefer,exclude,add-rule}", file=sys.stderr)
+        print("usage: warden routing {show,set-mode,prefer,exclude,add-rule,semantic}", file=sys.stderr)
         return 2
     block = load_routing(reg)  # validated, defaults filled
     if sub == "show":
@@ -204,7 +220,117 @@ def _run_routing(args, reg) -> int:
             rule["exclude"] = args.exclude
         block["rules"].append(rule)
         save_routing(reg, block); print("added routing rule"); return 0
+    if sub == "semantic":
+        sem = dict(block.get("semantic") or {})  # merge onto the stored block
+        sem["enabled"] = args.state == "on"
+        for key, value in (("backend", args.backend), ("tie_window", args.tie_window), ("top_k", args.top_k)):
+            if value is not None:
+                sem[key] = value
+        block["semantic"] = sem
+        try:
+            save_routing(reg, block)
+        except ValueError as exc:
+            print(f"routing semantic: {exc}", file=sys.stderr); return 2
+        print(f"semantic: {json.dumps(reg.routing['semantic'])}"); return 0
     return 2
+
+
+def _eval_fixture_path():
+    import pathlib
+    # tests/ is not packaged, so the eval set exists only in a source checkout.
+    return pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "route_eval.py"
+
+
+def _run_semantic(args) -> int:
+    from . import semantic
+    sub = args.semantic_cmd
+    if sub is None:
+        print("usage: warden semantic {download,eval}", file=sys.stderr)
+        return 2
+    if sub == "download":
+        if args.backend != "model2vec":  # the only backend download() fetches
+            print(f"backend {args.backend!r} is not available in this build", file=sys.stderr); return 2
+        try:
+            path = semantic.download(semantic.DEFAULT_MODEL, semantic.DEFAULT_REVISION)
+        except Exception as exc:
+            print(f"download failed: {type(exc).__name__}: {exc}", file=sys.stderr); return 1
+        print(path, file=sys.stderr); return 0
+    if sub == "eval":
+        return _run_eval(args, semantic)
+    return 2
+
+
+def _run_eval(args, semantic) -> int:
+    import importlib.util
+    from .routing import SEMANTIC_DEFAULTS, plan_route
+    path = _eval_fixture_path()
+    if not path.is_file():
+        print(f"eval set not found at {path}: eval runs from a source checkout", file=sys.stderr)
+        return 2
+    spec = importlib.util.spec_from_file_location("warden_route_eval", path)
+    fixture = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(fixture)
+
+    backends = []
+    for name in [args.backend] if args.backend else list(semantic.BACKENDS):
+        if name not in semantic.BACKENDS:
+            print(f"backend {name!r} is not available in this build", file=sys.stderr); return 2
+        ok, why = semantic.BACKENDS[name][1]()
+        if ok:
+            backends.append(name)
+        elif args.backend:
+            print(f"backend {name!r} unavailable: {why}", file=sys.stderr); return 2
+        else:
+            print(f"skipping backend {name!r}: {why}", file=sys.stderr)
+    if not backends:
+        print("no semantic backend available (install warden[semantic], then run: warden semantic download)", file=sys.stderr)
+        return 2
+
+    scorers = ["lexical"] + backends
+    gate_missed = False
+    for cat_name, cat in fixture.CATALOGS.items():
+        rows, passed = [], dict.fromkeys(scorers, 0)
+        for case in cat["cases"]:
+            cells = []
+            for scorer in scorers:
+                routing = dict(cat["routing"])
+                if scorer != "lexical":
+                    routing["semantic"] = {**SEMANTIC_DEFAULTS, "enabled": True, "backend": scorer}
+                result = plan_route(cat["entries"], case["task"], None, routing, None)
+                chosen = result["chosen"]
+                fell_back = any(r.startswith("semantic unavailable") for c in result["candidates"]
+                                for r in c["reasons"])
+                if chosen is None:  # no candidates is a miss; abstain keeps candidates
+                    status, pick = ("abstain" if result["candidates"] else "FAIL"), "-"
+                else:
+                    pick = fixture.qualified(chosen)
+                    status = "pass" if pick == case["expected"] and not fell_back else "FAIL"
+                passed[scorer] += status == "pass"
+                if status != "pass" and scorer != "lexical" and cat_name == "shovels":
+                    gate_missed = True
+                cells.append((pick, status))
+            rows.append((case, cells))
+
+        tw = max(len(c["task"]) for c in cat["cases"])
+        ew = max(len(c["expected"]) for c in cat["cases"])
+        print(f"== {cat_name} ==")
+        print(f"{'task':<{tw}}  {'expected':<{ew}}  " + "  ".join(f"{s:<36}" for s in scorers))
+        for case, cells in rows:
+            print(f"{case['task']:<{tw}}  {case['expected']:<{ew}}  "
+                  + "  ".join(f"{status + ' ' + pick:<36}" for pick, status in cells).rstrip())
+        total = len(cat["cases"])
+        for scorer in scorers:
+            print(f"accuracy {scorer}: {passed[scorer]}/{total}")
+        if cat_name != "shovels":
+            for case, cells in rows:
+                for scorer, (pick, status) in zip(scorers, cells):
+                    if status != "pass":
+                        print(f"miss [{scorer}] {case['task']!r}: got {pick}, expected {case['expected']}")
+        print()
+    if gate_missed:
+        print("shovel gate FAILED: a semantic backend missed a shovel case", file=sys.stderr)
+        return 1
+    return 0
 
 def _prompt(text, default=None):
     """Reads one line. Returns the default when the input is empty or absent."""
