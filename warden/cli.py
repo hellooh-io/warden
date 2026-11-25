@@ -210,6 +210,8 @@ def _run_routing(args, reg) -> int:
         else:
             descs[args.name] = args.text
         block["descriptions"] = descs
+        if not descs:  # clearing the last override leaves no block, like a fresh config
+            del block["descriptions"]
         try:
             save_routing(reg, block)
         except ValueError as exc:

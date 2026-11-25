@@ -68,6 +68,8 @@ class CliTests(unittest.TestCase):
                              {"keenable/search_web_pages": "look up facts", "fetch": "read a page"})
             self.assertEqual(run(["routing", "describe", "fetch", "--clear"], env=env), 0)
             self.assertEqual(self._show(env)["descriptions"], {"keenable/search_web_pages": "look up facts"})
+            self.assertEqual(run(["routing", "describe", "keenable/search_web_pages", "--clear"], env=env), 0)
+            self.assertNotIn("descriptions", self._show(env))
             err = io.StringIO()
             with redirect_stderr(err):
                 self.assertEqual(run(["routing", "describe", "x", ""], env=env), 2)

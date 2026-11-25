@@ -200,7 +200,8 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
 - `set_routing` — `params: {mode?, priority_order?, exclude?, rules?,
   descriptions?, semantic?}`. It changes the routing configuration. Each given
   key replaces the stored one, except `semantic`, which merges onto the stored
-  block, and a `null` value clears a key. Refer to [Routing](#routing).
+  block; a `null` value inside `semantic` clears that key. Pass
+  `descriptions: {}` to remove every override. Refer to [Routing](#routing).
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
   [Always-on Skills](#always-on-skills-auto_start).
