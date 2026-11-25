@@ -49,6 +49,19 @@ def _route(catalog, routing, scores, task="anything", context=None, mode=None, *
 
 
 class SemanticRouteTests(unittest.TestCase):
+    def test_description_override_reaches_backend_entries(self):
+        seen_desc = []
+
+        def rank(task, entries, **kwargs):
+            seen_desc.extend(e["description"] for e in entries)
+            return semantic.Ranked((0.5, e) for e in entries)
+        catalog = _entries(2)
+        routing = _routing(descriptions={"s0/t0": "short one", "t1": "short two"})
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (rank, lambda **kw: (True, "ok"))}):
+            plan_route(catalog, "x", None, routing, None)
+        self.assertEqual(seen_desc, ["short one", "short two"])
+        self.assertEqual([e["description"] for e in catalog], ["tool 0", "tool 1"])
+
     def test_top_k_caps_candidates_and_keeps_raw_order(self):
         scores = {f"t{i}": i / 10 for i in range(9)}
         got = _route(_entries(9), _routing(), scores)

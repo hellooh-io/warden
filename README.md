@@ -166,6 +166,7 @@ subcommand is `serve`.
 | `warden routing set-mode <auto\|ask>` | Sets the default routing mode. |
 | `warden routing prefer <name...>` | Adds names to `priority_order`. |
 | `warden routing exclude <name...>` | Adds names to `exclude`. |
+| `warden routing describe <name> <text>` / `warden routing describe <name> --clear` | Sets or removes a routing-only description override. |
 | `warden routing add-rule --ext <e...> \| --glob <g> [--prefer <n...>] [--exclude <n...>]` | Adds a per-file routing rule. |
 | `warden routing semantic <on\|off> [--backend model2vec\|laya] [--tie-window <f>] [--top-k <n>]` | Turns semantic routing on or off. Other semantic settings are kept. Refer to [Semantic routing](#semantic-routing-optional). |
 | `warden semantic download [--backend model2vec\|laya]` | Fetches the pinned model weights. It prints the path to stderr. |
@@ -197,8 +198,9 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
 - `restore` — `params: {id}`.
 - `get_routing` — returns the routing configuration.
 - `set_routing` — `params: {mode?, priority_order?, exclude?, rules?,
-  semantic?}`. It changes the routing configuration. `semantic` merges onto the
-  stored block, and a `null` value clears a key. Refer to [Routing](#routing).
+  descriptions?, semantic?}`. It changes the routing configuration. Each given
+  key replaces the stored one, except `semantic`, which merges onto the stored
+  block, and a `null` value clears a key. Refer to [Routing](#routing).
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
   [Always-on Skills](#always-on-skills-auto_start).
@@ -237,8 +239,15 @@ them at each call, so a change takes effect immediately.
   "exclude"?: [...]}`. A rule matches the passed `context`. If you omit the
   context, warden skips the context rules and uses `priority_order` and
   `exclude` only.
+- `descriptions` — optional. An object that maps a name to a short
+  replacement description, used for routing only. Use it when a downstream
+  description is long or overlaps with another tool's. It applies to both the
+  lexical and the semantic stage. When both the bare and the qualified name are
+  set, the qualified one wins. `search` and the catalog are unchanged: `search`
+  stays lexical over the original descriptions.
 
-A name in `priority_order`, `exclude`, or a rule's `prefer` or `exclude` is a
+A name in `priority_order`, `exclude`, a rule's `prefer` or `exclude`, or a
+`descriptions` key is a
 bare name (`search`) or a server-qualified name (`tinyfish/search`). Use the
 qualified form when two servers have a tool with the same name. A Skill has no
 server, so it matches on its bare name only. A bare name that holds a `/` also
@@ -252,6 +261,8 @@ warden routing set-mode ask
 warden routing prefer ts-tools code-reviewer
 warden routing exclude legacy-linter
 warden routing add-rule --ext tsx --prefer ts-tools
+warden routing describe keenable/search_web_pages "Search the web for quick facts, prices, news and current events."
+warden routing describe keenable/search_web_pages --clear
 warden routing show
 ```
 
@@ -329,6 +340,25 @@ The model2vec web misses:
   `fetch_content`.
 - "cited multi-source report" picks Keenable `search_web_pages`, not
   `run_deep_research`.
+
+**Measured example: description overrides (not the eval).** The eval above
+uses the locked config with no overrides. As a one-off check, the web catalog
+was run under its locked config plus these `descriptions`:
+
+```json
+"descriptions": {
+  "keenable/search_web_pages": "Search the web for quick facts, prices, news and current events.",
+  "keenable/fetch_page_content": "Read and summarize the text of an article or static web page at a URL.",
+  "tinyfish/search": "Search the web and return a list of result links.",
+  "tinyfish/fetch_content": "Render and read JavaScript-heavy pages such as React single-page apps.",
+  "tinyfish/run_deep_research": "Write a long cited report that researches a topic across many sources.",
+  "tinyfish/run_web_automation": "Operate a website in a browser: log in, click, fill and submit forms, download files."
+}
+```
+
+model2vec went from 5/8 to 8/8, and lexical from 2/8 to 4/8. The overrides were
+written with the eval cases in view, so treat this as an upper bound on what
+short descriptions can do, not as a held-out result.
 
 **Limits.** Similarity is not understanding. Static embeddings ignore word order
 and negation. Long, overlapping descriptions (the web search tools) keep the top

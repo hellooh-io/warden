@@ -104,6 +104,11 @@ def _validate_routing(routing) -> dict:
     }
     if "semantic" in routing:  # absent stays absent, so the block is unchanged from before
         out["semantic"] = _validate_semantic(routing["semantic"])
+    if "descriptions" in routing:  # absent stays absent, like semantic
+        descs = routing["descriptions"]
+        if not isinstance(descs, dict) or not all(isinstance(v, str) and v.strip() for v in descs.values()):
+            raise ValueError("routing.descriptions must be an object of non-empty strings")
+        out["descriptions"] = dict(descs)
     return out
 
 
@@ -204,6 +209,14 @@ def _matches(names, entry) -> bool:
     return any(n in names for n in _routing_names(entry))
 
 
+def _with_description(entry, descriptions):
+    """A copy of ``entry`` with its routing description override, if any (the catalog is never mutated)."""
+    for n in reversed(_routing_names(entry)):  # qualified wins over bare
+        if n in descriptions:
+            return {**entry, "description": descriptions[n]}
+    return entry
+
+
 def _priority_index(entry, priority_order):
     """Earliest ``priority_order`` index under either name form, else ``None``."""
     found = [priority_order.index(n) for n in _routing_names(entry) if n in priority_order]
@@ -220,6 +233,9 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     Pure. Returns the result shape documented in the plan (unit 2). Never
     executes anything.
     """
+    descriptions = routing.get("descriptions")
+    if descriptions:  # applies to both the lexical and the semantic stage
+        catalog = [_with_description(e, descriptions) for e in catalog]
     priority_order = list(routing.get("priority_order", []))
     global_exclude = set(routing.get("exclude", []))
     rules = routing.get("rules", [])

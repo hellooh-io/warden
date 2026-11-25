@@ -186,7 +186,7 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         # save_routing validates + persists. No catalog rebuild: routing config
         # does not change the tool/skill catalog itself.
         block = _routing.load_routing(reg)
-        for key in ("mode", "priority_order", "exclude", "rules"):
+        for key in ("mode", "priority_order", "exclude", "rules", "descriptions"):
             if key in params:
                 block[key] = params[key]
         if "semantic" in params:

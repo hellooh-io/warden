@@ -389,6 +389,42 @@ class QualifiedNameTests(unittest.TestCase):
         self.assertIn("rule prefer (+2)", res["chosen"]["reasons"])
 
 
+class DescriptionOverrideTests(unittest.TestCase):
+    def test_override_changes_lexical_pick(self):
+        cat = _search_catalog()
+        descs = {"keenable/search_web_pages": "look up facts on the web"}
+        res = plan_route(cat, "look up facts", None, _routing(descriptions=descs), "auto")
+        self.assertEqual(res["chosen"]["server"], "keenable")
+        self.assertEqual(_labels(res), ["keenable/search_web_pages"])  # the others no longer match
+
+    def test_catalog_not_mutated(self):
+        cat = _search_catalog()
+        before = [dict(e) for e in cat]
+        plan_route(cat, "facts", None, _routing(descriptions={"search": "facts"}), "auto")
+        self.assertEqual(cat, before)
+
+    def test_qualified_wins_over_bare(self):
+        descs = {"search": "cooking recipes", "exa/search": "academic papers"}
+        res = plan_route(_search_catalog(), "academic papers", None, _routing(descriptions=descs), "auto")
+        self.assertEqual(_labels(res), ["exa/search"])
+        res = plan_route(_search_catalog(), "cooking recipes", None, _routing(descriptions=descs), "auto")
+        self.assertEqual(sorted(_labels(res)), ["None/search", "tinyfish/search"])
+
+    def test_skill_uses_bare_name_only(self):
+        skill_only = [e for e in _search_catalog() if e["type"] == "skill"]
+        res = plan_route(skill_only, "bake bread", None, _routing(descriptions={"None/search": "bake bread"}), "auto")
+        self.assertEqual(res["candidates"], [])
+        res = plan_route(skill_only, "bake bread", None, _routing(descriptions={"search": "bake bread"}), "auto")
+        self.assertEqual(res["chosen"]["name"], "search")
+
+    def test_validation(self):
+        self.assertNotIn("descriptions", _validate_routing({}))
+        self.assertEqual(_validate_routing({"descriptions": {"a": "b"}})["descriptions"], {"a": "b"})
+        for bad in ([], "x", {"a": ""}, {"a": "  "}, {"a": 1}, {"a": None}):
+            with self.assertRaisesRegex(ValueError, "routing.descriptions must be an object of non-empty strings"):
+                _validate_routing({"descriptions": bad})
+
+
 class RenderRouteTests(unittest.TestCase):
     def test_auto_shows_chosen_and_reasons(self):
         res = plan_route(
