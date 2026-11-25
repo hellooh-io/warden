@@ -22,7 +22,11 @@ _STOPWORDS = {"and", "the", "for", "with", "need", "want", "can", "you", "use", 
 
 def _term_hits(term: str, words: list[str]) -> int:
     # Shared prefix in either direction, so "dig" matches "digging" and "gardening" matches "garden".
-    return sum(w.startswith(term) or (len(w) >= 3 and term.startswith(w)) for w in words)
+    # The reverse side skips filler too, or "format"/"user" would hit every "for"/"use".
+    return sum(
+        w.startswith(term) or (len(w) >= 4 and w not in _STOPWORDS and term.startswith(w))
+        for w in words
+    )
 
 
 def score(entry: dict[str, Any], query: str) -> int:

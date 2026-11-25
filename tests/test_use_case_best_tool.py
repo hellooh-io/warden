@@ -65,6 +65,12 @@ class BestToolForTheJobTests(unittest.TestCase):
         for entry in SHOVELS:
             self.assertEqual(score(entry, "I am a and the"), 0)
 
+    def test_query_word_does_not_prefix_match_filler_in_description(self):
+        entry = {"name": "x", "description": "Use this for the theme and for the list"}
+        for query in ("format the output", "forecast", "android", "user"):
+            with self.subTest(query=query):
+                self.assertEqual(score(entry, query), 0)
+
     def test_description_length_alone_does_not_win(self):
         res = plan_route(SHOVELS, "I am gardening", None, DEFAULT_ROUTING, None)
         self.assertEqual(res["chosen"]["name"], "hand_trowel")
