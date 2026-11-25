@@ -1,0 +1,117 @@
+"""warden.semantic: the model2vec backend, tested with a fake embedder (no extras needed).
+
+The real-model test runs only when model2vec is installed and the pinned
+snapshot is already in the local Hugging Face cache (read-only, no network).
+"""
+import importlib.util
+import pathlib
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from tests.test_use_case_best_tool import CASES, SHOVELS
+from warden import semantic
+
+try:
+    import huggingface_hub.constants
+
+    HAVE_HF = True
+except ImportError:
+    HAVE_HF = False
+
+HAVE_M2V = semantic.available()[0]
+
+VOCAB = ["garden", "dig", "trench", "excavator", "seedlings"]
+
+
+class FakeEmbedder:
+    """Bag-of-words over VOCAB; counts calls so cache hits are visible."""
+
+    def __init__(self):
+        self.batches = []
+
+    def __call__(self, texts):
+        self.batches.append(list(texts))
+        return [[float(t.lower().count(w)) for w in VOCAB] for t in texts]
+
+
+def _entries():
+    return [dict(e) for e in SHOVELS]
+
+
+class SemanticTests(unittest.TestCase):
+    def setUp(self):
+        semantic._cache_slot.update(key=None, vectors=None)
+        semantic._model_slot.update(key=None, model=None)
+
+    def test_import_pulls_in_no_optional_deps(self):
+        out = subprocess.run(
+            [sys.executable, "-c",
+             "import sys, warden.semantic; print('numpy' in sys.modules, 'model2vec' in sys.modules)"],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        self.assertEqual(out, "False False")
+
+    def test_rank_returns_cosine_order(self):
+        res = semantic.rank("dig garden seedlings", _entries(), embed=FakeEmbedder())
+        self.assertEqual([e["name"] for _, e in res], ["hand_trowel", "spade", "backhoe"])
+        scores = [s for s, _ in res]
+        self.assertEqual(scores, sorted(scores, reverse=True))
+        self.assertTrue(all(isinstance(s, float) for s in scores))
+
+    def test_zero_vector_scores_zero(self):
+        res = semantic.rank("nothing in the vocabulary", _entries(), embed=FakeEmbedder())
+        self.assertEqual([s for s, _ in res], [0.0, 0.0, 0.0])
+        self.assertEqual([e["name"] for _, e in res], [e["name"] for e in SHOVELS])  # ties keep catalog order
+
+    def test_cache_reused_then_invalidated_on_description_change(self):
+        fake = FakeEmbedder()
+        entries = _entries()
+        semantic.rank("dig", entries, embed=fake)
+        semantic.rank("garden", entries, embed=fake)
+        self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 1)
+        entries[2]["description"] = "Excavator for trench work."
+        res = semantic.rank("excavator trench", entries, embed=fake)
+        self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 2)
+        self.assertEqual(res[0][1]["name"], "backhoe")
+
+    def test_available_reports_missing_model2vec(self):
+        with mock.patch.dict(sys.modules, {"model2vec": None}):
+            ok, why = semantic.available()
+        self.assertFalse(ok)
+        self.assertIn("model2vec not installed", why)
+
+    @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
+    def test_available_reports_missing_weights(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp):
+            ok, why = semantic.available()
+        self.assertFalse(ok)
+        self.assertIn("not downloaded", why)
+        self.assertIn("warden semantic download", why)
+
+    def test_backends_registry(self):
+        self.assertEqual(semantic.BACKENDS["model2vec"], (semantic.rank, semantic.available))
+
+
+@unittest.skipUnless(HAVE_M2V, "requires model2vec and the pinned potion-base-32M snapshot")
+class RealModelTests(unittest.TestCase):
+    def test_shovel_cases_and_quiet_stdout(self):
+        import contextlib
+        import io
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            for task, expected in CASES:
+                with self.subTest(task=task):
+                    self.assertEqual(semantic.rank(task, SHOVELS)[0][1]["name"], expected)
+        self.assertEqual(buf.getvalue(), "")
+
+
+if __name__ == "__main__":
+    unittest.main()
