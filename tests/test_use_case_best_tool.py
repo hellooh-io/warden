@@ -13,30 +13,9 @@ import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
+from tests.fixtures.route_eval import SHOVELS
 from warden.routing import DEFAULT_ROUTING, plan_route
 from warden.search import score, search_catalog
-
-SHOVELS = [
-    {
-        "type": "tool", "server": "garden", "name": "hand_trowel",
-        "description": "Small hand shovel for gardening: dig planting holes, "
-                       "transplant seedlings, weed flower beds.",
-        "input_schema": {"properties": {"depth_cm": {}, "plant": {}}},
-    },
-    {
-        "type": "tool", "server": "hardware", "name": "spade",
-        "description": "Full-size digging spade for deep holes by hand: graves, "
-                       "fence posts, tree root balls, drainage trenches.",
-        "input_schema": {"properties": {"depth_cm": {}, "width_cm": {}}},
-    },
-    {
-        "type": "tool", "server": "site", "name": "backhoe",
-        "description": "Hydraulic excavator for construction sites: foundations, "
-                       "utility trenches, large-scale earthmoving and demolition "
-                       "across an area.",
-        "input_schema": {"properties": {"site_id": {}, "volume_m3": {}, "operator": {}}},
-    },
-]
 
 CASES = [
     ("I am gardening and need to dig a hole", "hand_trowel"),
