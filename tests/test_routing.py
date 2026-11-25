@@ -302,6 +302,65 @@ class PlanRouteTests(unittest.TestCase):
         self.assertNotIn("server", res["chosen"])
 
 
+def _search_catalog():
+    return [
+        {"type": "tool", "server": "tinyfish", "name": "search", "description": "web search", "input_schema": {}},
+        {"type": "tool", "server": "exa", "name": "search", "description": "web search", "input_schema": {}},
+        {"type": "tool", "server": "keenable", "name": "search_web_pages", "description": "web search", "input_schema": {}},
+        {"type": "skill", "name": "search", "description": "web search", "input_schema": {}},
+    ]
+
+
+def _labels(res):
+    return [f"{c.get('server')}/{c['name']}" for c in res["candidates"]]
+
+
+class QualifiedNameTests(unittest.TestCase):
+    def test_qualified_exclude_removes_only_that_server(self):
+        res = plan_route(_search_catalog(), "web search", None, _routing(exclude=["tinyfish/search"]), "auto")
+        self.assertNotIn("tinyfish/search", _labels(res))
+        self.assertIn("exa/search", _labels(res))
+        self.assertIn("None/search", _labels(res))  # the skill
+
+    def test_bare_exclude_removes_every_match(self):
+        res = plan_route(_search_catalog(), "web search", None, _routing(exclude=["search"]), "auto")
+        self.assertEqual(_labels(res), ["keenable/search_web_pages"])
+
+    def test_qualified_priority_boosts_only_that_entry(self):
+        res = plan_route(
+            _search_catalog(), "web search", None,
+            _routing(priority_order=["keenable/search_web_pages"]), "auto",
+        )
+        self.assertEqual(res["chosen"]["server"], "keenable")
+        self.assertIn("priority_order #1", " ".join(res["chosen"]["reasons"]))
+        self.assertTrue(all(not any("priority" in r for r in c["reasons"]) for c in res["candidates"][1:]))
+
+    def test_priority_takes_earliest_index_of_either_form(self):
+        res = plan_route(
+            _search_catalog(), "web search", None,
+            _routing(priority_order=["p0", "exa/search", "p2", "search"]), "auto",
+        )
+        exa = next(c for c in res["candidates"] if c.get("server") == "exa")
+        self.assertIn("priority_order #2", " ".join(exa["reasons"]))
+        self.assertEqual(res["chosen"]["server"], "exa")
+
+    def test_skill_matches_bare_name_never_none_prefix(self):
+        skill_only = [e for e in _search_catalog() if e["type"] == "skill"]
+        res = plan_route(skill_only, "web search", None, _routing(exclude=["None/search"]), "auto")
+        self.assertEqual(len(res["candidates"]), 1)
+        res = plan_route(skill_only, "web search", None, _routing(priority_order=["None/search"]), "auto")
+        self.assertEqual(res["chosen"]["reasons"], ["text score " + str(res["chosen"]["score"])])
+        res = plan_route(skill_only, "web search", None, _routing(exclude=["search"]), "auto")
+        self.assertEqual(res["candidates"], [])
+
+    def test_rule_prefer_and_exclude_accept_qualified_names(self):
+        rule = {"when": {"extension": ["md"]}, "prefer": ["exa/search"], "exclude": ["tinyfish/search"]}
+        res = plan_route(_search_catalog(), "web search", {"extension": "md"}, _routing(rules=[rule]), "auto")
+        self.assertNotIn("tinyfish/search", _labels(res))
+        self.assertEqual(res["chosen"]["server"], "exa")
+        self.assertIn("rule prefer (+2)", res["chosen"]["reasons"])
+
+
 class RenderRouteTests(unittest.TestCase):
     def test_auto_shows_chosen_and_reasons(self):
         res = plan_route(

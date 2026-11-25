@@ -153,10 +153,26 @@ def _rule_matches(rule, context) -> bool:
     return False
 
 
-def _priority_boost(name, priority_order) -> int:
-    if name not in priority_order:
-        return 0
-    return max(1, PRIORITY_BOOST_BASE - priority_order.index(name))
+def _routing_names(entry):
+    """Names a routing list may use for ``entry``: the bare name, plus
+    ``server/name`` when the entry has a server (a skill never forms ``None/<name>``)."""
+    name = entry.get("name", "")
+    server = entry.get("server")
+    return (name,) if server is None else (name, f"{server}/{name}")
+
+
+def _matches(names, entry) -> bool:
+    return any(n in names for n in _routing_names(entry))
+
+
+def _priority_index(entry, priority_order):
+    """Earliest ``priority_order`` index under either name form, else ``None``."""
+    found = [priority_order.index(n) for n in _routing_names(entry) if n in priority_order]
+    return min(found) if found else None
+
+
+def _priority_boost(index) -> int:
+    return 0 if index is None else max(1, PRIORITY_BOOST_BASE - index)
 
 
 def plan_route(catalog, task, context, routing, mode) -> dict:
@@ -182,19 +198,20 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     candidates = []
     for entry in catalog:
         name = entry.get("name", "")
-        if name in excluded:
+        if _matches(excluded, entry):
             continue
 
         text = score(entry, task)
-        pboost = _priority_boost(name, priority_order)
-        cboost = CONTEXT_BOOST if name in prefer_names else 0
+        pindex = _priority_index(entry, priority_order)
+        pboost = _priority_boost(pindex)
+        cboost = CONTEXT_BOOST if _matches(prefer_names, entry) else 0
         total = text + pboost + cboost
 
         reasons = []
         if text:
             reasons.append(f"text score {text}")
         if pboost:
-            reasons.append(f"priority_order #{priority_order.index(name) + 1} (+{pboost})")
+            reasons.append(f"priority_order #{pindex + 1} (+{pboost})")
         if cboost:
             reasons.append(f"rule prefer (+{cboost})")
 
@@ -206,10 +223,11 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     # Keep only viable candidates (score > 0), like search_catalog.
     candidates = [c for c in candidates if c["score"] > 0]
 
-    def _pindex(name):
-        return priority_order.index(name) if name in priority_order else len(priority_order)
+    def _pindex(cand):
+        index = _priority_index(cand, priority_order)
+        return len(priority_order) if index is None else index
 
-    candidates.sort(key=lambda c: (-c["score"], _pindex(c["name"]), c["name"]))
+    candidates.sort(key=lambda c: (-c["score"], _pindex(c), c["name"]))
 
     single_option = len(candidates) == 1
     resolved_mode = mode if mode is not None else routing.get("mode", "auto")
