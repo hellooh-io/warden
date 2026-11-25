@@ -4,6 +4,9 @@ from contextlib import redirect_stdout, redirect_stderr
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from tests.fixtures.fake_claude_home import build_fake_claude_home
 from warden.cli import run
+from unittest import mock
+from tests.fixtures.route_eval import CATALOGS, qualified
+from warden import semantic
 
 class CliTests(unittest.TestCase):
     def _env(self, tmp):
@@ -296,10 +299,6 @@ class CliTests(unittest.TestCase):
             self.assertEqual(json.loads((home / ".claude" / "settings.json").read_text()), before)
 
 
-from unittest import mock
-from tests.fixtures.route_eval import CATALOGS, qualified
-from warden import semantic
-
 _EXPECTED = {c["task"]: c["expected"] for cat in CATALOGS.values() for c in cat["cases"]}
 
 
@@ -349,7 +348,9 @@ class SemanticCliTests(unittest.TestCase):
             self.assertEqual(self._run(["routing", "semantic", "off"], env)[0], 0)
             sem = self._sem(env)
             self.assertEqual((sem["enabled"], sem["top_k"]), (False, 3))
-            self._run(["routing", "semantic", "on", "--backend", "laya"], env)
+            with _fake_backends(_oracle_rank):
+                _, _, err = self._run(["routing", "semantic", "on", "--backend", "laya"], env)
+            self.assertIn("not available in this build", err)
             sem = self._sem(env)
             self.assertEqual((sem["enabled"], sem["top_k"], sem["backend"]), (True, 3, "laya"))
             rc, out, _ = self._run(["routing", "show"], env)
@@ -397,6 +398,16 @@ class SemanticCliTests(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertIn("FAIL", out)
         self.assertIn("shovel gate", err)
+
+    def test_eval_fallback_is_shown_and_fails_gate(self):
+        def broken(task, entries, **kw):
+            raise RuntimeError("boom")
+        with _fake_backends(broken):
+            rc, out, _ = self._run(["semantic", "eval"])
+        self.assertEqual(rc, 1)
+        self.assertIn("fallback", out)
+        self.assertIn("accuracy model2vec: 0/8", out)
+        self.assertIn("RuntimeError: boom; lexical fallback", out)
 
     def test_eval_missing_weights_exits_2(self):
         why = "weights for x not downloaded or incomplete (run: warden semantic download)"

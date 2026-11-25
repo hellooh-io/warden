@@ -17,6 +17,7 @@ from typing import Any, Callable, Optional
 
 from .search import _blob
 
+BACKEND_NAMES = ("model2vec", "laya")  # every backend config may name; BACKENDS holds the ones in this build
 DEFAULT_MODEL = "minishlab/potion-base-32M"
 DEFAULT_REVISION = "1e5a03f8eeb2c98b928fbbd846f22f816360919f"
 

@@ -120,8 +120,9 @@ def _validate_semantic(block) -> dict:
     out = {**SEMANTIC_DEFAULTS, **block}
     if not isinstance(out["enabled"], bool):
         raise ValueError("routing.semantic.enabled must be a boolean")
-    if out["backend"] not in ("model2vec", "laya"):
-        raise ValueError(f"routing.semantic.backend must be 'model2vec' or 'laya', got {out['backend']!r}")
+    if out["backend"] not in semantic.BACKEND_NAMES:
+        names = " or ".join(repr(n) for n in semantic.BACKEND_NAMES)
+        raise ValueError(f"routing.semantic.backend must be {names}, got {out['backend']!r}")
     if ("model" in out) != ("revision" in out):
         raise ValueError("routing.semantic.model and routing.semantic.revision must be set together")
     for key in ("model", "revision"):

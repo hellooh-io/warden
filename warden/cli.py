@@ -3,8 +3,7 @@ from . import registry as R
 from .claude_env import ClaudeEnv
 from .config import writable_config_path
 from . import migrate as M
-
-BACKEND_CHOICES = ("model2vec", "laya")
+from .semantic import BACKEND_NAMES
 
 def build_parser():
     p = argparse.ArgumentParser(prog="warden")
@@ -55,16 +54,16 @@ def build_parser():
     ar.add_argument("--exclude", nargs="*", default=None)
     rs = rtsub.add_parser("semantic", help="turn semantic routing on or off (other settings are kept)")
     rs.add_argument("state", choices=["on", "off"])
-    rs.add_argument("--backend", choices=list(BACKEND_CHOICES), default=None)
+    rs.add_argument("--backend", choices=list(BACKEND_NAMES), default=None)
     rs.add_argument("--tie-window", type=float, default=None)
     rs.add_argument("--top-k", type=int, default=None)
 
     se = sub.add_parser("semantic")
     sesub = se.add_subparsers(dest="semantic_cmd")
     sd = sesub.add_parser("download", help="fetch the pinned weights (path printed to stderr)")
-    sd.add_argument("--backend", choices=list(BACKEND_CHOICES), default="model2vec")
+    sd.add_argument("--backend", choices=list(BACKEND_NAMES), default="model2vec")
     sv = sesub.add_parser("eval", help="run the route eval set (needs a source checkout)")
-    sv.add_argument("--backend", choices=list(BACKEND_CHOICES), default=None)
+    sv.add_argument("--backend", choices=list(BACKEND_NAMES), default=None)
     return p
 
 def _now():
@@ -231,7 +230,13 @@ def _run_routing(args, reg) -> int:
             save_routing(reg, block)
         except ValueError as exc:
             print(f"routing semantic: {exc}", file=sys.stderr); return 2
-        print(f"semantic: {json.dumps(reg.routing['semantic'])}"); return 0
+        print(f"semantic: {json.dumps(reg.routing['semantic'])}")
+        from .semantic import BACKENDS
+        backend = reg.routing["semantic"]["backend"]
+        if backend not in BACKENDS:
+            print(f"note: backend {backend!r} is not available in this build; route() will fall back "
+                  "to lexical", file=sys.stderr)
+        return 0
     return 2
 
 
@@ -298,34 +303,37 @@ def _run_eval(args, semantic) -> int:
                     routing["semantic"] = {**SEMANTIC_DEFAULTS, "enabled": True, "backend": scorer}
                 result = plan_route(cat["entries"], case["task"], None, routing, None)
                 chosen = result["chosen"]
-                fell_back = any(r.startswith("semantic unavailable") for c in result["candidates"]
-                                for r in c["reasons"])
-                if chosen is None:  # no candidates is a miss; abstain keeps candidates
-                    status, pick = ("abstain" if result["candidates"] else "FAIL"), "-"
+                fell_back = next((r for c in result["candidates"] for r in c["reasons"]
+                                  if r.startswith("semantic unavailable")), None)
+                pick = fixture.qualified(chosen) if chosen else "-"
+                if fell_back:  # a lexical pick under a semantic column is never a pass
+                    status = "fallback"
+                elif chosen is None:  # no candidates is a miss; abstain keeps candidates
+                    status = "abstain" if result["candidates"] else "FAIL"
                 else:
-                    pick = fixture.qualified(chosen)
-                    status = "pass" if pick == case["expected"] and not fell_back else "FAIL"
+                    status = "pass" if pick == case["expected"] else "FAIL"
                 passed[scorer] += status == "pass"
                 if status != "pass" and scorer != "lexical" and cat_name == "shovels":
                     gate_missed = True
-                cells.append((pick, status))
+                cells.append((pick, status, fell_back))
             rows.append((case, cells))
 
         tw = max(len(c["task"]) for c in cat["cases"])
         ew = max(len(c["expected"]) for c in cat["cases"])
         print(f"== {cat_name} ==")
-        print(f"{'task':<{tw}}  {'expected':<{ew}}  " + "  ".join(f"{s:<36}" for s in scorers))
+        print(f"{'task':<{tw}}  {'expected':<{ew}}  " + "  ".join(f"{s:<36}" for s in scorers).rstrip())
         for case, cells in rows:
             print(f"{case['task']:<{tw}}  {case['expected']:<{ew}}  "
-                  + "  ".join(f"{status + ' ' + pick:<36}" for pick, status in cells).rstrip())
+                  + "  ".join(f"{status if why else status + ' ' + pick:<36}" for pick, status, why in cells).rstrip())
         total = len(cat["cases"])
         for scorer in scorers:
             print(f"accuracy {scorer}: {passed[scorer]}/{total}")
-        if cat_name != "shovels":
-            for case, cells in rows:
-                for scorer, (pick, status) in zip(scorers, cells):
-                    if status != "pass":
-                        print(f"miss [{scorer}] {case['task']!r}: got {pick}, expected {case['expected']}")
+        for case, cells in rows:  # shovel misses fail the gate; fallbacks are listed everywhere
+            for scorer, (pick, status, why) in zip(scorers, cells):
+                if why:
+                    print(f"miss [{scorer}] {case['task']!r}: {why}")
+                elif status != "pass" and cat_name != "shovels":
+                    print(f"miss [{scorer}] {case['task']!r}: got {pick}, expected {case['expected']}")
         print()
     if gate_missed:
         print("shovel gate FAILED: a semantic backend missed a shovel case", file=sys.stderr)
