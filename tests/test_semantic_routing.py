@@ -208,8 +208,9 @@ class FallbackTests(unittest.TestCase):
             self._assert_fallback(_routing(), "RuntimeError: kaboom")
 
     def test_unregistered_laya_falls_back_with_reason(self):
-        self.assertNotIn("laya", semantic.BACKENDS)
-        self._assert_fallback(_routing({"backend": "laya"}), "backend 'laya'")
+        with mock.patch.dict(semantic.BACKENDS):
+            del semantic.BACKENDS["laya"]
+            self._assert_fallback(_routing({"backend": "laya"}), "backend 'laya'")
 
     def test_model_and_revision_are_passed_through(self):
         calls = []

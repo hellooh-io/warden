@@ -1,0 +1,129 @@
+"""The laya backend with a fake agent shaped like laya 0.5.4's Agent.system_one, plus a real run.
+
+The real test runs only when laya is installed and the pinned laya-typed-decisions snapshot
+is already in the Hugging Face cache (no network).
+"""
+import pathlib
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+
+from tests.fixtures.route_eval import CATALOGS, qualified
+from warden import semantic
+from warden.routing import _validate_routing, plan_route
+
+HAVE_LAYA = semantic.laya_available()[0]
+
+
+class FakeAgent:
+    """Returns what laya.Agent.system_one returns for one choice question."""
+
+    def __init__(self, probs=None, abstain=False):
+        self.probs, self.abstain, self.calls = probs or {}, abstain, []
+
+    def system_one(self, state, questions):
+        self.calls.append((state, questions))
+        labels = questions["tool"]["criteria"]
+        raw = [self.probs.get(l, 0.01) for l in labels]
+        p = {l: round(v / sum(raw), 4) for l, v in zip(labels, raw)}
+        answer = {"type": "choice", "choice": max(p, key=p.get), "probabilities": p,
+                  "confidence": 0.5, "answer_confidence": max(p.values()),
+                  "action": {"act_probability": 0.9}}
+        if self.abstain:  # what laya's apply_confidence_gate writes when min_confidence is set
+            answer.update(low_confidence=True, abstention="abstained", abstention_threshold=0.9)
+        return {"model": "laya-rl-agent", "answers": {"tool": answer},
+                "usage": {"input_tokens": 100, "output_tokens": 0, "state_tokens": 80,
+                          "state_tokens_dropped": 0, "truncated": False, "truncated_questions": []}}
+
+
+def _entries(n, desc="tool for digging holes in garden soil. More detail here."):
+    return [{"type": "tool", "server": f"s{i}", "name": f"t{i}", "description": f"t{i} {desc}"}
+            for i in range(n)]
+
+
+def _no_m2v():
+    return mock.patch.object(semantic, "available", return_value=(False, "no"))
+
+
+class LayaBackendTests(unittest.TestCase):
+    def test_probability_order_respected(self):
+        agent = FakeAgent({"s0/t0": 0.1, "s1/t1": 0.7, "s2/t2": 0.2})
+        with _no_m2v():
+            got = semantic.laya_rank("digging holes", _entries(3), agent=agent)
+        self.assertEqual([qualified(e) for _, e in got], ["s1/t1", "s2/t2", "s0/t0"])
+        self.assertEqual([round(s, 1) for s, _ in got], [0.7, 0.2, 0.1])
+        self.assertIsNone(got.abstain)
+        q = agent.calls[0][1]["tool"]
+        self.assertEqual((q["type"], sorted(q["criteria"])), ("choice", ["s0/t0", "s1/t1", "s2/t2"]))
+
+    def test_abstain_flag_gives_chosen_none_with_candidates(self):
+        agent = FakeAgent({"s0/t0": 0.9}, abstain=True)
+        routing = _validate_routing({"semantic": {"enabled": True, "backend": "laya"}})
+        rank = lambda task, entries, **kw: semantic.laya_rank(task, entries, agent=agent)
+        with _no_m2v(), mock.patch.dict(semantic.BACKENDS, {"laya": (rank, lambda **kw: (True, "ok"))}):
+            got = plan_route(_entries(3), "digging holes", None, routing, None)
+        self.assertIsNone(got["chosen"])
+        self.assertEqual(len(got["candidates"]), 3)
+        self.assertIn("laya abstained", got["candidates"][0]["reasons"][-1])
+
+    def test_candidates_come_only_from_the_union(self):
+        lex = [{"type": "tool", "server": "lex", "name": f"l{i}", "description": f"shovel l{i}" + " shovel" * (6 - i)}
+               for i in range(6)]
+        emb = [{"type": "tool", "server": "emb", "name": f"e{i}", "description": f"thing e{i}"} for i in range(6)]
+        dense = [(1.0 - i / 10, e) for i, e in enumerate(emb)] + [(0.0, e) for e in lex]
+        agent = FakeAgent()
+        with mock.patch.object(semantic, "available", return_value=(True, "ok")), \
+                mock.patch.object(semantic, "rank", return_value=dense):
+            got = semantic.laya_rank("shovel", lex + emb, agent=agent)
+        names = [qualified(e) for _, e in got]
+        self.assertEqual(len(names), semantic.LAYA_CAP)
+        self.assertEqual(len(set(names)), len(names))
+        self.assertTrue(set(names) <= {f"lex/l{i}" for i in range(5)} | {f"emb/e{i}" for i in range(5)})
+        self.assertEqual(set(agent.calls[0][1]["tool"]["criteria"]), set(names))
+
+    def test_no_candidates_skips_the_model(self):
+        agent = FakeAgent()
+        with _no_m2v():
+            got = semantic.laya_rank("zzzz", _entries(3), agent=agent)
+        self.assertEqual((list(got), agent.calls), ([], []))
+
+    def test_state_text_for_8_candidates_fits_1024_tokens(self):
+        cands = _entries(8, desc="x" * 400)
+        for e in cands:
+            e["server"] = "a-long-server-name"
+        state = semantic.laya_state("a realistic task that asks for a tool to do some job " * 3, cands)
+        self.assertLessEqual(len(state) / 4 * 1.2, 1024)  # 4 chars/token, 20% margin
+        self.assertNotIn("x" * (semantic.LAYA_SENTENCE + 1), state)
+
+    def test_first_sentence(self):
+        self.assertEqual(semantic._first_sentence("Dig holes. Then more."), "Dig holes.")
+        self.assertEqual(semantic._first_sentence(None), "")
+
+    def test_unavailable_when_laya_missing(self):
+        with mock.patch.dict(sys.modules, {"laya": None}):
+            ok, why = semantic.laya_available()
+        self.assertFalse(ok)
+        self.assertIn("warden[laya]", why)
+
+
+@unittest.skipUnless(HAVE_LAYA, "requires laya and the pinned laya-typed-decisions weights in the local cache")
+class RealLayaTests(unittest.TestCase):
+    def test_route_uses_laya_and_state_is_not_truncated(self):
+        cat = CATALOGS["web_search"]
+        routing = _validate_routing({**cat["routing"], "semantic": {"enabled": True, "backend": "laya"}})
+        task = cat["cases"][0]["task"]
+        got = plan_route(cat["entries"], task, None, routing, None)
+        self.assertTrue(got["candidates"])
+        self.assertTrue(all("(laya)" in c["reasons"][0] for c in got["candidates"]))
+        cands = semantic.laya_candidates(task, cat["entries"])
+        agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
+        out = agent.system_one(semantic.laya_state(task, cands), {"tool": {
+            "type": "choice", "instructions": "Which tool?", "criteria": [semantic._label(e) for e in cands]}})
+        self.assertIs(out["usage"]["truncated"], False)
+        self.assertNotIn("options", out["usage"])  # no option collapsed in the head budget
+
+
+if __name__ == "__main__":
+    unittest.main()

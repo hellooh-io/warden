@@ -25,6 +25,7 @@ dependencies = ["mcp>=2"]
 
 [project.optional-dependencies]
 semantic = ["model2vec>=0.10"]
+laya = ["laya>=0.5.4"]
 
 [project.urls]
 Homepage = "https://github.com/chris-asmussen/warden"

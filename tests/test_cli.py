@@ -374,14 +374,14 @@ class SemanticCliTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")
         self.assertIn("/fake/snapshot", err)
-        dl.assert_called_once_with(semantic.DEFAULT_MODEL, semantic.DEFAULT_REVISION)
+        dl.assert_called_once_with(*semantic.DOWNLOADS["model2vec"])
 
-    def test_download_laya_not_available(self):
-        with mock.patch.object(semantic, "download") as dl:
+    def test_download_laya_fetches_its_pin(self):
+        with mock.patch.object(semantic, "download", return_value="/fake/laya") as dl:
             rc, out, err = self._run(["semantic", "download", "--backend", "laya"])
-        self.assertEqual((rc, out), (2, ""))
-        self.assertIn("not available", err)
-        dl.assert_not_called()
+        self.assertEqual((rc, out), (0, ""))
+        self.assertIn("/fake/laya", err)
+        dl.assert_called_once_with(semantic.LAYA_MODEL, semantic.LAYA_REVISION, mock.ANY)
 
     def test_eval_passes_with_oracle_backend(self):
         with _fake_backends(_oracle_rank):

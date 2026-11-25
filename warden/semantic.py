@@ -4,7 +4,7 @@ A backend is a pair `rank(task, entries, ...) -> [(score, entry)]` and
 `available(...) -> (ok, why)`, registered in BACKENDS. A backend that can abstain
 (laya) returns a `Ranked` with `.abstain` set to its reason; routing then returns
 `chosen: None`. A plain list (model2vec) never abstains. Optional dependencies
-(model2vec, huggingface_hub, numpy) are imported only inside functions, and
+(model2vec, huggingface_hub, numpy, laya/torch) are imported only inside functions, and
 nothing is written to stdout: it is the stdio MCP transport.
 """
 import contextlib
@@ -12,10 +12,11 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 from typing import Any, Callable, Optional
 
-from .search import _blob
+from .search import _blob, search_catalog
 
 BACKEND_NAMES = ("model2vec", "laya")  # every backend config may name; BACKENDS holds the ones in this build
 DEFAULT_MODEL = "minishlab/potion-base-32M"
@@ -28,9 +29,18 @@ _MODEL_FILES = [
     "config_sentence_transformers.json", "model.safetensors", "tokenizer.json", "README.md",
 ]
 
+# laya's own reviewed pin (laya.revisions.PINNED_REVISIONS) and the files laya.Agent itself fetches.
+LAYA_MODEL = "convaiinnovations/laya-typed-decisions"
+LAYA_REVISION = "1a793eb568e6718f15941d08f85432581df534e3"
+_LAYA_FILES = ["rl_agent_config.json", "model.safetensors", "tokenizer/*", "encoder/*"]
+LAYA_POOL = 5  # candidates taken from each of lexical and model2vec
+LAYA_CAP = 8
+LAYA_SENTENCE = 160  # characters of each candidate's description shown to laya
+
 Embedder = Callable[[list[str]], list[list[float]]]
 
 _model_slot: dict[str, Any] = {"key": None, "embed": None}
+_laya_slot: dict[str, Any] = {"key": None, "agent": None}
 _cache_slot: dict[str, Any] = {"key": None, "embed": None, "vectors": None}  # one catalog at a time; a rebuild replaces it
 
 
@@ -48,13 +58,13 @@ def cosine(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
 
 
-def _snapshot(model: str, revision: str, local_files_only: bool) -> str:
+def _snapshot(model: str, revision: str, local_files_only: bool, files: list[str] = _MODEL_FILES) -> str:
     os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")  # read at import time
     with contextlib.redirect_stdout(sys.stderr):
         from huggingface_hub import snapshot_download
 
         return snapshot_download(
-            model, revision=revision, local_files_only=local_files_only, allow_patterns=_MODEL_FILES
+            model, revision=revision, local_files_only=local_files_only, allow_patterns=files
         )
 
 
@@ -111,11 +121,100 @@ def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> t
     return True, "ok"
 
 
-def download(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> str:
+def download(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION, files: list[str] = _MODEL_FILES) -> str:
     """Fetch the pinned weights into the Hugging Face cache; the CLI is the only caller."""
-    return _snapshot(model, revision, local_files_only=False)
+    return _snapshot(model, revision, local_files_only=False, files=files)
+
+
+# --- laya: one choice question over a short candidate list -------------------------------
+
+def _label(entry: dict[str, Any]) -> str:
+    server = entry.get("server")
+    return f"{server}/{entry['name']}" if server is not None else entry["name"]
+
+
+def _first_sentence(text: str) -> str:
+    return re.split(r"(?<=[.!?])\s", (text or "").strip(), maxsplit=1)[0][:LAYA_SENTENCE]
+
+
+def laya_candidates(task: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lexical top 5 interleaved with model2vec top 5 (when available), deduped, capped at 8."""
+    lexical = search_catalog(entries, task, limit=LAYA_POOL)
+    dense: list[dict[str, Any]] = []
+    try:
+        if available()[0]:  # model2vec's own pinned defaults, never laya's model/revision
+            dense = [e for _, e in rank(task, entries)[:LAYA_POOL]]
+    except Exception:
+        dense = []  # lexical alone still gives laya a list
+    out: dict[str, dict[str, Any]] = {}
+    for pair in zip(lexical + [None] * LAYA_POOL, dense + [None] * LAYA_POOL):
+        for e in pair:
+            if e is not None:
+                out.setdefault(_label(e), e)
+    return list(out.values())[:LAYA_CAP]
+
+
+def laya_state(task: str, candidates: list[dict[str, Any]]) -> str:
+    lines = [f"Task: {task}", "Tools:"]
+    lines += [f"- {_label(e)}: {_first_sentence(e.get('description', ''))}" for e in candidates]
+    return "\n".join(lines)
+
+
+def _laya_agent(model: str, revision: str) -> Any:
+    key = (model, revision)
+    if _laya_slot["key"] != key:
+        path = _snapshot(model, revision, local_files_only=True, files=_LAYA_FILES)
+        with contextlib.redirect_stdout(sys.stderr):
+            import laya  # torch is imported here, never at warden import
+
+            # vegaml=False: since laya 0.5.0 an unnamed engine is vega, a different model.
+            _laya_slot["agent"] = laya.Agent(path, vegaml=False)
+        _laya_slot["key"] = key
+    return _laya_slot["agent"]
+
+
+def laya_rank(task: str, entries: list[dict[str, Any]], model: str = LAYA_MODEL,
+              revision: str = LAYA_REVISION, agent: Any = None) -> Ranked:
+    """laya's probability for each candidate, best first; abstains on laya's own flag."""
+    candidates = laya_candidates(task, entries)
+    out = Ranked()
+    if not candidates:
+        return out
+    if agent is None:
+        agent = _laya_agent(model, revision)
+    labels = [_label(e) for e in candidates]
+    questions = {"tool": {"type": "choice", "instructions": "Which tool is best for this task?",
+                          "criteria": labels}}
+    with contextlib.redirect_stdout(sys.stderr):
+        answer = agent.system_one(laya_state(task, candidates), questions)["answers"]["tool"]
+    probs = answer["probabilities"]
+    out.extend((float(probs[label]), e) for label, e in zip(labels, candidates))
+    out.sort(key=lambda p: p[0], reverse=True)
+    # laya's documented abstain marker; it is written only when a min_confidence gate runs.
+    if answer.get("abstention") == "abstained":
+        out.abstain = f"laya abstained (confidence {answer.get('answer_confidence')})"
+    return out
+
+
+def laya_available(model: str = LAYA_MODEL, revision: str = LAYA_REVISION) -> tuple[bool, str]:
+    try:
+        import laya  # noqa: F401  (cheap: laya defers torch to its model classes)
+    except ImportError:
+        return False, "laya not installed (pip install 'warden[laya]')"
+    try:
+        _laya_agent(model, revision)
+    except Exception as exc:
+        return False, (f"weights for {model}@{revision[:8]} not downloaded or incomplete "
+                       f"(run: warden semantic download --backend laya): {type(exc).__name__}")
+    return True, "ok"
 
 
 BACKENDS: dict[str, tuple[Callable[..., Any], Callable[..., tuple[bool, str]]]] = {
     "model2vec": (rank, available),
+    "laya": (laya_rank, laya_available),
+}
+# What `warden semantic download --backend <name>` fetches.
+DOWNLOADS = {
+    "model2vec": (DEFAULT_MODEL, DEFAULT_REVISION, _MODEL_FILES),
+    "laya": (LAYA_MODEL, LAYA_REVISION, _LAYA_FILES),
 }

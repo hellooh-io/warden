@@ -253,10 +253,11 @@ def _run_semantic(args) -> int:
         print("usage: warden semantic {download,eval}", file=sys.stderr)
         return 2
     if sub == "download":
-        if args.backend != "model2vec":  # the only backend download() fetches
+        if args.backend not in semantic.DOWNLOADS:
             print(f"backend {args.backend!r} is not available in this build", file=sys.stderr); return 2
+        model, revision, files = semantic.DOWNLOADS[args.backend]
         try:
-            path = semantic.download(semantic.DEFAULT_MODEL, semantic.DEFAULT_REVISION)
+            path = semantic.download(model, revision, files)
         except Exception as exc:
             print(f"download failed: {type(exc).__name__}: {exc}", file=sys.stderr); return 1
         print(path, file=sys.stderr); return 0
@@ -313,7 +314,7 @@ def _run_eval(args, semantic) -> int:
                 else:
                     status = "pass" if pick == case["expected"] else "FAIL"
                 passed[scorer] += status == "pass"
-                if status != "pass" and scorer != "lexical" and cat_name == "shovels":
+                if status != "pass" and scorer == "model2vec" and cat_name == "shovels":  # laya is report-only
                     gate_missed = True
                 cells.append((pick, status, fell_back))
             rows.append((case, cells))
@@ -336,7 +337,7 @@ def _run_eval(args, semantic) -> int:
                     print(f"miss [{scorer}] {case['task']!r}: got {pick}, expected {case['expected']}")
         print()
     if gate_missed:
-        print("shovel gate FAILED: a semantic backend missed a shovel case", file=sys.stderr)
+        print("shovel gate FAILED: model2vec missed a shovel case", file=sys.stderr)
         return 1
     return 0
 
