@@ -170,6 +170,12 @@ class ServerToolTests(unittest.TestCase):
         self.assertEqual((got4["enabled"], got4["model"], got4["revision"], got4["tie_window"]),
                          (False, "m", "r", 0.1))
 
+        asyncio.run(server.admin("set_routing", {"semantic": {"model": None, "revision": None}}))
+        got5 = asyncio.run(server.admin("get_routing"))["semantic"]
+        self.assertNotIn("model", got5)
+        self.assertNotIn("revision", got5)
+        self.assertEqual(got5["tie_window"], 0.1)
+
     # -- admin: set_auto_start (persists, restart-gated, no live rebuild) --- #
     def test_admin_set_auto_start_persists_and_notes_restart(self):
         server = self.server

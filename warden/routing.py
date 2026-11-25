@@ -236,14 +236,17 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
 
     fallback = None
     if routing.get("semantic") is not None:
-        result, fallback = _semantic_route(
+        result, fallback, warn_key = _semantic_route(
             catalog, task, routing["semantic"], excluded, prefer_names, priority_order, resolved_mode)
         if result is not None:
             return result
-        if fallback and fallback not in _warned:
+        if fallback and warn_key not in _warned:
             # The result shape has no top-level reason, and a zero-candidate result has nowhere to carry it.
-            _warned.add(fallback)
-            print(f"warden: semantic unavailable: {fallback}; lexical fallback", file=sys.stderr)
+            _warned.add(warn_key)
+            try:
+                print(f"warden: semantic unavailable: {fallback}; lexical fallback", file=sys.stderr)
+            except OSError:
+                pass
 
     candidates = []
     for entry in catalog:
@@ -303,19 +306,21 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
 
 
 def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, mode):
-    """``(result, None)`` from the semantic backend, or ``(None, why)`` to fall back
-    to lexical. Never raises: any failure in the semantic stage is a ``why``."""
+    """``(result, None, None)`` from the semantic backend, or ``(None, why, warn_key)``
+    to fall back to lexical. Never raises: any failure in the semantic stage is a
+    ``why``; ``warn_key`` drops exception text so the warn-once set stays bounded."""
     if not sem["enabled"]:
-        return None, None  # disabled behaves exactly like an absent block
+        return None, None, None  # disabled behaves exactly like an absent block
     try:
         backend = sem["backend"]
         if backend not in semantic.BACKENDS:
-            return None, f"backend {backend!r} is not available in this build"
+            why = f"backend {backend!r} is not available in this build"
+            return None, why, why
         rank, available = semantic.BACKENDS[backend]
         kwargs = {k: sem[k] for k in ("model", "revision") if k in sem}
         ok, why = available(**kwargs)
         if not ok:
-            return None, why
+            return None, why, why
 
         ranked = rank(task, [e for e in catalog if not _matches(excluded, e)], **kwargs)
         abstain = getattr(ranked, "abstain", None)
@@ -367,9 +372,9 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
         else:
             chosen = candidates[winner] if candidates else None
         return {"mode": mode, "single_option": single_option, "chosen": chosen,
-                "candidates": candidates}, None
+                "candidates": candidates}, None, None
     except Exception as exc:  # the semantic stage must never break route()
-        return None, f"{type(exc).__name__}: {exc}"
+        return None, f"{type(exc).__name__}: {exc}", type(exc).__name__
 
 
 # --------------------------------------------------------------------------- #

@@ -87,7 +87,8 @@ class SemanticRouteTests(unittest.TestCase):
         self.assertEqual(got["chosen"]["name"], "t2")
 
     def test_window_edge_is_inclusive_despite_float_error(self):
-        got = _route(_entries(2), _routing(priority_order=["t1", "t0"]), {"t0": 0.71, "t1": 0.66})
+        got = _route(_entries(2), _routing(priority_order=["t1", "t0"]), {"t0": 0.75, "t1": 0.70})
+        self.assertGreater(0.75 - 0.70, 0.05)  # the raw diff is just over the window
         self.assertEqual(got["chosen"]["name"], "t1")
 
     def test_rule_prefer_wins_over_unlisted_raw_top_inside_window(self):
@@ -176,6 +177,25 @@ class FallbackTests(unittest.TestCase):
             plan_route(_catalog(), "zzz no match", None, _routing(), None)  # zero candidates
             plan_route(_catalog(), "zzz no match", None, _routing(), None)
         self.assertEqual(err.getvalue(), "warden: semantic unavailable: why-once-xyz; lexical fallback\n")
+
+    def test_exception_warning_keyed_on_type_not_message(self):
+        n = iter(range(100))
+        def boom(task, entries, **kw):
+            raise LookupError(f"varying {next(n)}")
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (boom, lambda **kw: (True, "ok"))}), \
+                mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            for _ in range(3):
+                plan_route(_catalog(), "zzz", None, _routing(), None)
+        self.assertEqual(err.getvalue().count("LookupError"), 1)
+
+    def test_warning_survives_broken_stderr(self):
+        class Broken(io.StringIO):
+            def write(self, s):
+                raise OSError("closed")
+        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "why-broken-xyz"))}), \
+                mock.patch("sys.stderr", new=Broken()):
+            got = plan_route(_catalog(), "create a github issue", None, _routing(), None)
+        self.assertIn("why-broken-xyz", got["chosen"]["reasons"][-1])
 
     def test_unavailable_falls_back_with_reason(self):
         with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "no weights"))}):

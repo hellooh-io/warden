@@ -186,11 +186,14 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         # save_routing validates + persists. No catalog rebuild: routing config
         # does not change the tool/skill catalog itself.
         block = _routing.load_routing(reg)
-        for key in ("mode", "priority_order", "exclude", "rules", "semantic"):
+        for key in ("mode", "priority_order", "exclude", "rules"):
             if key in params:
                 block[key] = params[key]
-        if isinstance(params.get("semantic"), dict):  # merge, so a toggle keeps model/revision/tie_window
-            block["semantic"] = {**_routing.load_routing(reg).get("semantic", {}), **params["semantic"]}
+        if "semantic" in params:
+            sem = params["semantic"]
+            if isinstance(sem, dict):  # merge, so a toggle keeps model/revision/tie_window; None clears a key
+                sem = {k: v for k, v in {**block.get("semantic", {}), **sem}.items() if v is not None}
+            block["semantic"] = sem
         _routing.save_routing(reg, block)
         return _routing.load_routing(reg)
     if action == "register_mcp":
