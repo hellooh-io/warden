@@ -46,8 +46,8 @@ def _entries():
 
 class SemanticTests(unittest.TestCase):
     def setUp(self):
-        semantic._cache_slot.update(key=None, vectors=None)
-        semantic._model_slot.update(key=None, model=None)
+        semantic._cache_slot.update(key=None, embed=None, vectors=None)
+        semantic._model_slot.update(key=None, embed=None)
 
     def test_import_pulls_in_no_optional_deps(self):
         out = subprocess.run(
@@ -80,6 +80,15 @@ class SemanticTests(unittest.TestCase):
         self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 2)
         self.assertEqual(res[0][1]["name"], "backhoe")
 
+    def test_new_embedder_never_reuses_cached_vectors(self):
+        entries = _entries()
+        first = FakeEmbedder()
+        semantic.rank("dig", entries, embed=first)
+        del first  # its id() may now be handed to the next embedder
+        second = FakeEmbedder()
+        semantic.rank("dig", entries, embed=second)
+        self.assertEqual(len([b for b in second.batches if len(b) > 1]), 1)
+
     def test_available_reports_missing_model2vec(self):
         with mock.patch.dict(sys.modules, {"model2vec": None}):
             ok, why = semantic.available()
@@ -94,6 +103,18 @@ class SemanticTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("not downloaded", why)
         self.assertIn("warden semantic download", why)
+
+    @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
+    def test_available_reports_incomplete_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp):
+            snap = pathlib.Path(tmp, "models--minishlab--potion-base-32M", "snapshots", semantic.DEFAULT_REVISION)
+            snap.mkdir(parents=True)
+            (snap / "config.json").write_text("{}")
+            (snap / "tokenizer.json").write_text("{}")  # model.safetensors missing, no trees/ cache
+            ok, why = semantic.available()
+        self.assertFalse(ok)
+        self.assertIn("incomplete", why)
 
     def test_backends_registry(self):
         self.assertEqual(semantic.BACKENDS["model2vec"], (semantic.rank, semantic.available))
