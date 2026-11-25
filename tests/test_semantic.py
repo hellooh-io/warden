@@ -46,7 +46,7 @@ def _entries():
 
 class SemanticTests(unittest.TestCase):
     def setUp(self):
-        semantic._cache_slot.update(key=None, embed=None, vectors=None)
+        semantic._cache_slot.update(key=None, embed=None, vectors=None, norms=None)
         semantic._model_slot.update(key=None, embed=None)
 
     def test_import_pulls_in_no_optional_deps(self):
@@ -79,6 +79,17 @@ class SemanticTests(unittest.TestCase):
         res = semantic.rank("excavator trench", entries, embed=fake)
         self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 2)
         self.assertEqual(res[0][1]["name"], "backhoe")
+
+    def test_cached_norms_follow_a_catalog_switch(self):
+        fake = FakeEmbedder()
+        semantic.rank("dig", _entries(), embed=fake)
+        other = [{"type": "tool", "name": "x", "description": "garden garden dig"},
+                 {"type": "tool", "name": "y", "description": "trench"}]
+        res = semantic.rank("garden dig", other, embed=fake)
+        q = fake(["garden dig"])[0]
+        want = sorted((semantic.cosine(q, v) for v in fake([semantic._blob(e) for e in other])), reverse=True)
+        self.assertEqual([s for s, _ in res], want)
+        self.assertEqual(len(semantic._cache_slot["norms"]), 2)
 
     def test_new_embedder_never_reuses_cached_vectors(self):
         entries = _entries()

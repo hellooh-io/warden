@@ -25,7 +25,7 @@ class FakeAgent:
 
     def system_one(self, state, questions, min_confidence=None):
         self.calls.append((state, questions))
-        labels = questions["tool"]["criteria"]
+        labels = list(questions["tool"]["criteria"])  # laya's label -> description dict
         raw = [self.probs.get(l, 0.01) for l in labels]
         p = {l: round(v / sum(raw), 4) for l, v in zip(labels, raw)}
         answer = {"type": "choice", "choice": max(p, key=p.get), "probabilities": p,
@@ -58,8 +58,10 @@ class LayaBackendTests(unittest.TestCase):
         self.assertEqual([qualified(e) for _, e in got], ["s1/t1", "s2/t2", "s0/t0"])
         self.assertEqual([round(s, 1) for s, _ in got], [0.7, 0.2, 0.1])
         self.assertIsNone(got.abstain)
-        q = agent.calls[0][1]["tool"]
+        state, q = agent.calls[0][0], agent.calls[0][1]["tool"]
         self.assertEqual((q["type"], sorted(q["criteria"])), ("choice", ["s0/t0", "s1/t1", "s2/t2"]))
+        self.assertEqual(q["criteria"]["s1/t1"], "t1 tool for digging holes in garden soil.")
+        self.assertEqual(state, "Task: digging holes")  # descriptions live in the options, not the state
 
     def test_abstain_flag_gives_chosen_none_with_candidates(self):
         # warden passes no gate (none ships), so a gated caller stands in to exercise the mapping.
@@ -118,13 +120,15 @@ class LayaBackendTests(unittest.TestCase):
             got = semantic.laya_rank("zzzz", _entries(3), agent=agent)
         self.assertEqual((list(got), agent.calls), ([], []))
 
-    def test_state_text_for_8_candidates_fits_1024_tokens(self):
+    def test_prompt_for_8_candidates_fits_1024_tokens(self):
         cands = _entries(8, desc="x" * 400)
         for e in cands:
             e["server"] = "a-long-server-name"
-        state = semantic.laya_state("a realistic task that asks for a tool to do some job " * 3, cands)
-        self.assertLessEqual(len(state) / 4 * 1.2, 1024)  # 4 chars/token, 20% margin
-        self.assertNotIn("x" * (semantic.LAYA_SENTENCE + 1), state)
+        state, q = semantic.laya_prompt("a realistic task that asks for a tool to do some job " * 3, cands)
+        crit = q["tool"]["criteria"]
+        prompt = [q["tool"]["instructions"], state] + [f"{k}: {v}" for k, v in crit.items()]
+        self.assertLessEqual(sum(map(len, prompt)) / 4 * 1.2, 1024)  # 4 chars/token, 20% margin
+        self.assertTrue(all(len(v) <= semantic.LAYA_SENTENCE for v in crit.values()))
 
     def test_first_sentence(self):
         self.assertEqual(semantic._first_sentence("Dig holes. Then more."), "Dig holes.")
@@ -148,8 +152,7 @@ class RealLayaTests(unittest.TestCase):
         self.assertTrue(all("(laya)" in c["reasons"][0] for c in got["candidates"]))
         cands = semantic.laya_candidates(task, cat["entries"])
         agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
-        out = agent.system_one(semantic.laya_state(task, cands), {"tool": {
-            "type": "choice", "instructions": "Which tool?", "criteria": [semantic._label(e) for e in cands]}})
+        out = agent.system_one(*semantic.laya_prompt(task, cands))
         self.assertIs(out["usage"]["truncated"], False)
         self.assertNotIn("options", out["usage"])  # no option collapsed in the head budget
 

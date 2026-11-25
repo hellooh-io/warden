@@ -319,7 +319,7 @@ report-only), and 2 when it cannot run.
 | --- | --- | --- |
 | lexical | 3/8 | 2/8 |
 | model2vec `potion-base-32M` | 8/8 | 5/8 |
-| laya `laya-typed-decisions` | 4/8 | 2/8 |
+| laya `laya-typed-decisions` | 8/8 | 4/8 |
 
 The model2vec web misses:
 
@@ -339,10 +339,11 @@ mean a wrong pick, so model2vec never abstains.
 `pip install 'warden[laya]'`, then run `warden semantic download --backend laya`.
 It uses `convaiinnovations/laya-typed-decisions` at laya's reviewed revision
 `1a793eb5` (about 850 MB, plus torch). It asks laya one choice question over up
-to 8 candidates (the lexical top 5 and the model2vec top 5), with the task and
-each candidate's first sentence as the state. The score is laya's probability.
-Measured with laya 0.5.4: shovels 4/8 and web search 2/8, against model2vec's
-8/8 and 5/8. Its picks shift with the order of the options. Calibrated abstain
+to 8 candidates (the lexical top 5 and the model2vec top 5). Each option is the
+candidate's name and its first sentence, and the task alone is the state. The
+score is laya's probability. Measured with laya 0.5.4: shovels 8/8 and web
+search 4/8, against model2vec's 8/8 and 5/8. Its picks shift with the order of
+the options: reversing them drops web search to 1/8. Calibrated abstain
 is not delivered: this checkpoint marks an answer abstained only under a
 caller-set `min_confidence` threshold, none ships with it, and laya warns that
 part of its confidence is uncalibrated, so laya never abstains here. model2vec

@@ -45,7 +45,7 @@ Embedder = Callable[[list[str]], list[list[float]]]
 
 _model_slot: dict[str, Any] = {"key": None, "embed": None}
 _laya_slot: dict[str, Any] = {"key": None, "agent": None}
-_cache_slot: dict[str, Any] = {"key": None, "embed": None, "vectors": None}  # one catalog at a time; a rebuild replaces it
+_cache_slot: dict[str, Any] = {"key": None, "embed": None, "vectors": None, "norms": None}  # one catalog at a time; a rebuild replaces it
 
 
 class Ranked(list):
@@ -54,9 +54,13 @@ class Ranked(list):
     abstain: Optional[str] = None
 
 
-def cosine(a: list[float], b: list[float]) -> float:
-    na = math.sqrt(sum(x * x for x in a))
-    nb = math.sqrt(sum(y * y for y in b))
+def _norm(v: list[float]) -> float:
+    return math.sqrt(sum(x * x for x in v))
+
+
+def cosine(a: list[float], b: list[float], na: Optional[float] = None, nb: Optional[float] = None) -> float:
+    na = _norm(a) if na is None else na
+    nb = _norm(b) if nb is None else nb
     if not na or not nb:
         return 0.0  # model2vec gives all-zero vectors for text with only unknown tokens
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
@@ -104,10 +108,12 @@ def rank(
     key = hashlib.sha256(raw.encode()).hexdigest()
     # Identity, not id(): a GC'd embedder's id can be reused by a new one.
     if _cache_slot["key"] != key or _cache_slot["embed"] is not embed:
-        _cache_slot["vectors"] = embed(texts) if texts else []
-        _cache_slot.update(key=key, embed=embed)
+        vectors = embed(texts) if texts else []
+        _cache_slot.update(key=key, embed=embed, vectors=vectors, norms=[_norm(v) for v in vectors])
     q = embed([task])[0]
-    scored = [(float(cosine(q, v)), e) for v, e in zip(_cache_slot["vectors"], entries)]
+    qn = _norm(q)
+    scored = [(float(cosine(q, v, qn, n)), e)
+              for v, n, e in zip(_cache_slot["vectors"], _cache_slot["norms"], entries)]
     scored.sort(key=lambda p: p[0], reverse=True)
     return scored
 
@@ -158,10 +164,16 @@ def laya_candidates(task: str, entries: list[dict[str, Any]]) -> list[dict[str, 
     return list(out.values())[:LAYA_CAP]
 
 
-def laya_state(task: str, candidates: list[dict[str, Any]]) -> str:
-    lines = [f"Task: {task}", "Tools:"]
-    lines += [f"- {_label(e)}: {_first_sentence(e.get('description', ''))}" for e in candidates]
-    return "\n".join(lines)
+def laya_prompt(task: str, candidates: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
+    """The state and the one choice question laya is asked.
+
+    Each option is `label: first sentence` (laya's label -> description criteria), with the
+    task alone as the state, in laya_candidates' order: measured best of the variants tried
+    (descriptions in the state, sorted or reversed option order).
+    """
+    criteria = {_label(e): _first_sentence(e.get("description", "")) for e in candidates}
+    return f"Task: {task}", {"tool": {"type": "choice", "instructions": "Which tool is best for this task?",
+                                      "criteria": criteria}}
 
 
 def _laya_agent(model: str, revision: str) -> Any:
@@ -190,10 +202,9 @@ def laya_rank(task: str, entries: list[dict[str, Any]], model: str = LAYA_MODEL,
     if agent is None:
         agent = _laya_agent(model, revision)
     labels = [_label(e) for e in candidates]
-    questions = {"tool": {"type": "choice", "instructions": "Which tool is best for this task?",
-                          "criteria": labels}}
+    state, questions = laya_prompt(task, candidates)
     with contextlib.redirect_stdout(sys.stderr):
-        answer = agent.system_one(laya_state(task, candidates), questions)["answers"]["tool"]
+        answer = agent.system_one(state, questions)["answers"]["tool"]
     probs = answer["probabilities"]
     out.extend((float(probs[label]), e) for label, e in zip(labels, candidates))
     out.sort(key=lambda p: p[0], reverse=True)
