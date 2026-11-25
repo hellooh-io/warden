@@ -16,6 +16,15 @@ def _blob(entry: dict[str, Any]) -> str:
     return " ".join(parts)
 
 
+# Filler that appears in nearly every description and says nothing about intent.
+_STOPWORDS = {"and", "the", "for", "with", "need", "want", "can", "you", "use", "this", "that", "from", "into", "how"}
+
+
+def _term_hits(term: str, words: list[str]) -> int:
+    # Shared prefix in either direction, so "dig" matches "digging" and "gardening" matches "garden".
+    return sum(w.startswith(term) or (len(w) >= 3 and term.startswith(w)) for w in words)
+
+
 def score(entry: dict[str, Any], query: str) -> int:
     blob = _blob(entry).lower()
     q = query.strip().lower()
@@ -28,8 +37,11 @@ def score(entry: dict[str, Any], query: str) -> int:
     except re.error:
         pass  # not a valid regex; keyword scoring below still applies
 
-    tokens = re.findall(r"[a-z0-9]+", q)
-    total += sum(blob.count(t) for t in tokens)
+    # Whole-word matches only: raw substring counts let "a"/"i" hit every letter,
+    # so the longest description won regardless of intent.
+    words = re.findall(r"[a-z0-9]+", blob)
+    terms = {t for t in re.findall(r"[a-z0-9]+", q) if len(t) >= 3 and t not in _STOPWORDS}
+    total += sum(_term_hits(t, words) for t in terms)
     return total
 
 
