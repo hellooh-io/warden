@@ -168,10 +168,7 @@ export const register: Register = (on, options) => {
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const { Box, Text, Button } = $.ui.resolve(e)
     return (
-      <Box flexDirection="column" gap={1} width={e.props.bodyColumns} paddingX={1} paddingY={1}>
-        <Text size="title" weight="bold">
-          warden
-        </Text>
+      <Box flexDirection="column" gap={1} width={e.props.bodyColumns} paddingX={2} paddingY={1}>
         {await wardenView($, { Box, Text, Button })}
       </Box>
     )
@@ -180,14 +177,50 @@ export const register: Register = (on, options) => {
 
 type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button'>
 
-/** A pill: lit when `isLit`, pressable only when it is not lit and a press is given. */
-function pill($: EngineInterface, { Text, Button }: Els, key: string, label: string, isLit: boolean, press?: () => unknown) {
-  const face = isLit ? <Text inverse weight="semibold">{` ${label} `}</Text> : <Text dimColor>{` ${label} `}</Text>
-  if (isLit || !press) return face
+// Apple's system colors: green for a switch that is on, the translucent fills for tracks and
+// grouped backgrounds, so the pane reads right on a light or a dark theme.
+const GREEN = '#34C759'
+const FILL = 'rgba(120,120,128,0.32)'
+const GROUP = 'rgba(120,120,128,0.10)'
+const EDGE = 'rgba(120,120,128,0.22)'
+const SELECTED = 'rgba(255,255,255,0.18)'
+
+/** An iOS-style switch drawn in text (a Button holds text alone): a knob on a green or grey track. */
+function toggle({ Text, Button }: Els, key: string, label: string, isOn: boolean, press?: () => unknown) {
+  const face = (
+    <Text backgroundColor={isOn ? GREEN : FILL} color="#ffffff" weight="bold">
+      {isOn ? '     ● ' : ' ●     '}
+    </Text>
+  )
+  if (!press) return face
   return (
-    <Button key={key} plain label={label} dimColor onPress={press}>
+    <Button key={key} plain label={`${label}: turn ${isOn ? 'off' : 'on'}`} onPress={press}>
       {face}
     </Button>
+  )
+}
+
+/** A segmented control: a track with the chosen segment raised. */
+function segmented({ Box, Text, Button }: Els, key: string, options: readonly (readonly [string, string])[], chosen: string, pick?: (id: string) => unknown, small = false) {
+  const pad = small ? ' ' : '  '
+  return (
+    <Box key={`seg-${key}`} flexDirection="row" backgroundColor={FILL} borderStyle="round" borderColor={EDGE}>
+      {options.map(([id, name]) => {
+        const isChosen = id === chosen
+        const face = (
+          <Text size={small ? 'footnote' : 'body'} weight={isChosen ? 'semibold' : 'regular'} dimColor={!isChosen} backgroundColor={isChosen ? SELECTED : undefined}>
+            {`${pad}${name}${pad}`}
+          </Text>
+        )
+        return isChosen || !pick ? (
+          <Box key={`seg-${key}-${id}`}>{face}</Box>
+        ) : (
+          <Button key={`${key}-${id}`} plain label={name} onPress={() => pick(id)}>
+            {face}
+          </Button>
+        )
+      })}
+    </Box>
   )
 }
 
@@ -205,11 +238,20 @@ async function toggleAutoStart($: EngineInterface, item: WardenItem) {
   $.ui.toast(r.message)
 }
 
-/**
- * The view warden's pane draws, and what a host draws in its own tab with its own elements:
- * `await wardenView($, { Box, Text, Button })`. Its buttons are the drawing plugin's, so a host
- * that embeds it owns them; that is why a host draws from `$.warden` rather than this function.
- */
+const SHORT_HINT: Record<WardenPlace, string> = {
+  native: 'Loads every session',
+  warden: 'On demand through warden',
+  hidden: 'Hidden from search',
+  off: 'Turned off',
+}
+
+/** `claude-security@claude-plugins-official` as a title and a quiet source line. */
+const titleOf = (item: WardenItem) => {
+  const [name, source] = item.kind === 'plugin' ? item.name.split('@') : [item.name, undefined]
+  return { name: name ?? item.name, source }
+}
+
+/** The view warden's pane draws. A host draws its own tab from `$.warden` (see types/index.d.ts). */
 export async function wardenView($: EngineInterface, els: Els) {
   const { Box, Text, Button } = els
   const seen = await read($, rev)
@@ -220,84 +262,84 @@ export async function wardenView($: EngineInterface, els: Els) {
   if (status.error)
     return (
       <Box flexDirection="column" gap={1}>
-        <Text color="error">warden could not run.</Text>
-        <Text size="footnote" dimColor wrap="wrap">
-          {status.error}
-        </Text>
-        <Text size="footnote" dimColor wrap="wrap">
-          Set the warden command in /config (Plugins, warden), or install warden with pip install.
-        </Text>
+        <Text size="title" weight="bold">Warden</Text>
+        <Box flexDirection="column" gap={1} borderStyle="round" borderColor={EDGE} backgroundColor={GROUP} paddingX={2} paddingY={1}>
+          <Text weight="semibold">warden could not run</Text>
+          <Text size="footnote" dimColor wrap="wrap">{status.error}</Text>
+          <Text size="footnote" dimColor wrap="wrap">Set the warden command in /config (Plugins, warden), or install warden with pip install.</Text>
+        </Box>
       </Box>
     )
-  const items = status.items.filter(i => i.kind === KIND[picked])
+  const all = status.items
+  const items = all.filter(i => i.kind === KIND[picked])
+  const count = (k: WardenItem['kind'], st?: WardenPlace) => all.filter(i => i.kind === k && (!st || i.state === st)).length
+  const summary = `${count('plugin')} plugins · ${count('skill')} skills · ${count('mcp')} servers · ${all.filter(i => i.state === 'warden' || i.state === 'hidden').length} behind warden`
   const groups = new Map<string, WardenItem[]>()
   for (const i of items) {
-    const g = i.kind === 'skill' ? (i.plugin ?? 'Personal and registered') : ''
+    const g = i.kind === 'skill' ? (i.plugin ? i.plugin.split('@')[0] ?? i.plugin : 'Personal') : ''
     groups.set(g, [...(groups.get(g) ?? []), i])
   }
   return (
-    <Box flexDirection="column" gap={1}>
-      <Box flexDirection="row" gap={2}>
-        {TABS.map(([id, name]) => (
-          <Button key={`tab-${id}`} plain label={name} dimColor={picked !== id} onPress={() => update($, tab, () => id)}>
-            {picked === id ? <Text inverse weight="semibold">{` ${name} `}</Text> : <Text dimColor>{` ${name} `}</Text>}
-          </Button>
-        ))}
+    <Box flexDirection="column" gap={2}>
+      <Box flexDirection="column">
+        <Text size="title" weight="bold">Warden</Text>
+        <Text size="footnote" dimColor>{summary}</Text>
       </Box>
+      <Box flexDirection="row">{segmented(els, 'tab', TABS, picked, id => update($, tab, () => id))}</Box>
       {items.length === 0 && <Text dimColor>Nothing here.</Text>}
       {[...groups].map(([group, rows]) => (
-        <Box key={`group-${group}`} flexDirection="column" gap={1}>
+        <Box key={`group-${group}`} flexDirection="column" gap={0}>
           {group !== '' && (
-            <Text size="caption" dimColor>
-              {group.toUpperCase()}
-            </Text>
+            <Box paddingX={2} paddingBottom={0}>
+              <Text size="caption" dimColor weight="medium">{group.toUpperCase()}</Text>
+            </Box>
           )}
-          {rows.map(item => {
-            const isBusy = running === `${item.kind}:${item.name}`
-            const off = offPlace(item)
-            const on = isOn(item)
-            const locked = item.kind === 'skill' && item.plugin && item.state === 'native'
-            const places = on ? placesFor(item) : []
-            const autoPill = item.kind === 'skill' && item.state === 'warden' && (
-              <Button key={`auto-${item.name}`} plain label="Auto-start" dimColor={!item.auto_start} onPress={() => toggleAutoStart($, item)}>
-                {item.auto_start ? <Text inverse>{' Auto '}</Text> : <Text dimColor>{' Auto '}</Text>}
-              </Button>
-            )
-            return (
-              <Box key={`row-${item.kind}-${item.name}`} flexDirection="column" gap={0}>
-                <Box flexDirection="row" alignItems="center" gap={2}>
-                  <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                    <Text weight="medium">{item.name}</Text>
-                    <Text size="footnote" dimColor wrap="wrap">
-                      {isBusy ? 'working...' : locked ? 'moves with its plugin' : item.description || PLACE_HINT[item.state]}
-                    </Text>
+          <Box flexDirection="column" gap={1} borderStyle="round" borderColor={EDGE} backgroundColor={GROUP} paddingX={2} paddingY={1}>
+            {rows.map(item => {
+              const isBusy = running === `${item.kind}:${item.name}`
+              const off = offPlace(item)
+              const on = isOn(item)
+              const locked = item.kind === 'skill' && !!item.plugin && item.state === 'native'
+              const places = on ? placesFor(item) : []
+              const { name, source } = titleOf(item)
+              const hint = isBusy ? 'Updating...' : locked ? 'Moves with its plugin' : SHORT_HINT[item.state]
+              return (
+                <Box key={`row-${item.kind}-${item.name}`} flexDirection="column" gap={0}>
+                  <Box flexDirection="row" alignItems="center" gap={2}>
+                    <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+                      <Text weight="medium">{name}</Text>
+                      <Text size="footnote" dimColor wrap="wrap">
+                        {[source, hint].filter(Boolean).join('  ·  ')}
+                      </Text>
+                    </Box>
+                    <Box flexShrink={0}>
+                      {off && !locked
+                        ? toggle(els, `switch-${item.kind}-${item.name}`, name, on, isBusy ? undefined : () => moveFromPane($, item, on ? off : onPlace(item)))
+                        : toggle(els, `switch-${item.kind}-${item.name}`, name, true)}
+                    </Box>
                   </Box>
-                  <Box flexShrink={0} flexDirection="row" gap={1}>
-                    {off && !locked ? (
-                      <>
-                        {pill($, els, `on-${item.kind}-${item.name}`, 'On', on, isBusy ? undefined : () => moveFromPane($, item, onPlace(item)))}
-                        {pill($, els, `off-${item.kind}-${item.name}`, 'Off', !on, isBusy ? undefined : () => moveFromPane($, item, off))}
-                      </>
-                    ) : (
-                      <Text dimColor>{' On '}</Text>
-                    )}
-                  </Box>
+                  {(places.length > 0 || (item.kind === 'skill' && item.state === 'warden')) && (
+                    <Box flexDirection="row" alignItems="center" gap={2} paddingTop={0}>
+                      {places.length > 0 &&
+                        segmented(els, `place-${item.kind}-${item.name}`, places.map(p => [p, PLACE_LABEL[p]] as const), item.state, isBusy ? undefined : id => moveFromPane($, item, id as WardenPlace), true)}
+                      {item.kind === 'skill' && item.state === 'warden' && (
+                        <Box flexDirection="row" alignItems="center" gap={1}>
+                          <Text size="footnote" dimColor>Auto-start</Text>
+                          {toggle(els, `auto-${item.name}`, `${name} auto-start`, item.auto_start === true, () => toggleAutoStart($, item))}
+                        </Box>
+                      )}
+                    </Box>
+                  )}
+                  {item.description && item.kind === 'skill' && (
+                    <Text size="footnote" dimColor wrap="wrap">{item.description}</Text>
+                  )}
                 </Box>
-                {(places.length > 0 || autoPill) && (
-                  <Box flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
-                    {places.length > 0 && <Text size="footnote" dimColor>{'Loaded'}</Text>}
-                    {places.map(p => pill($, els, `move-${item.kind}-${item.name}-${p}`, PLACE_LABEL[p], item.state === p, isBusy ? undefined : () => moveFromPane($, item, p)))}
-                    {autoPill}
-                  </Box>
-                )}
-              </Box>
-            )
-          })}
+              )
+            })}
+          </Box>
         </Box>
       ))}
-      <Text size="footnote" dimColor wrap="wrap">
-        {`Registry: ${status.registry}`}
-      </Text>
+      <Text size="caption" dimColor wrap="wrap">{status.registry}</Text>
     </Box>
   )
 }
