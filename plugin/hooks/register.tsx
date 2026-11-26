@@ -351,7 +351,7 @@ async function openTab($: EngineInterface, id: string) {
 }
 
 /** One item's row: its name and a quiet line, `extra` controls, then its place picker. */
-function itemRow($: EngineInterface, els: Els, item: WardenItem, running: string, opts: { depth?: number; hint?: string; extra?: unknown; noPicker?: boolean } = {}) {
+function itemRow($: EngineInterface, els: Els, item: WardenItem, running: string, opts: { depth?: number; title?: string; hint?: string; extra?: unknown; noPicker?: boolean } = {}) {
   const { Box, Text, Select } = els
   const isBusy = running === `${item.kind}:${item.name}` || running === `skill:${bare(item.ref ?? item.name)}`
   const choices = choicesFor(item)
@@ -430,14 +430,24 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
   }
   if (edit) climb(edit)
   const hintOf = (item: WardenItem) =>
-    item.children?.length ? `Workflow · ${item.children.length} step${item.children.length === 1 ? '' : 's'}` : (item.workflows?.length ?? 0) > 1 ? `Also in ${(item.workflows ?? []).map(bare).join(', ')}` : 'Step · out of context'
+    item.children?.length ? `Workflow · ${item.children.length} stage${item.children.length === 1 ? '' : 's'}` : 'Step · out of context'
+  // A stage: its number, the skill, and what it does (the first sentence of its description).
+  const stageHint = (item: WardenItem) =>
+    [item.children?.length ? `Workflow · ${item.children.length} stages` : null, firstSentence(item.description)].filter(Boolean).join('  ·  ') || 'Step · out of context'
   // Depth-first; `path` stops a hand-made cycle from looping, while a skill shared by two workflows shows under each.
-  const tree = (item: WardenItem, depth: number, path: Set<string>, extra: (i: WardenItem) => unknown): unknown[] => {
+  const tree = (item: WardenItem, depth: number, path: Set<string>, extra: (i: WardenItem) => unknown, stage = 0): unknown[] => {
     const ref = refOf(item)
     if (path.has(ref)) return []
     const next = new Set(path).add(ref)
     const kids = (item.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
-    return [itemRow($, els, item, running, { depth, hint: hintOf(item), extra: extra(item), noPicker: true }), ...kids.flatMap(k => tree(k, depth + 1, next, () => null))]
+    const row = itemRow($, els, item, running, {
+      depth,
+      title: stage ? `${stage}. ${titleOf(item).name}` : undefined,
+      hint: depth ? stageHint(item) : `${hintOf(item)}  ·  ${firstSentence(item.description)}`,
+      extra: extra(item),
+      noPicker: true,
+    })
+    return [row, ...kids.flatMap((k, n) => tree(k, depth + 1, next, () => null, n + 1))]
   }
   const grouped = (rows: WardenItem[], key: string, extra: (i: WardenItem) => unknown) => {
     const groups = new Map<string, WardenItem[]>()
