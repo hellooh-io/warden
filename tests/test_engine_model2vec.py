@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT))
 
 from tests.test_use_case_best_tool import CASES, SHOVELS
 from warden import engines
-from warden.engines import model2vec
+from warden.engines import _hub, model2vec
 
 try:
     import huggingface_hub.constants
@@ -112,7 +112,7 @@ class SemanticTests(unittest.TestCase):
             return mock.Mock()
         fake = mock.Mock()
         fake.StaticModel.from_pretrained = from_pretrained
-        with mock.patch.object(model2vec, "_local_snapshot", return_value="/snap"), \
+        with mock.patch.object(model2vec, "local_snapshot", return_value="/snap"), \
                 mock.patch.dict(sys.modules, {"model2vec": fake}):
             threads = [threading.Thread(target=model2vec._model2vec_embedder, args=("m", "r")) for _ in range(8)]
             for t in threads:
@@ -164,11 +164,11 @@ class SemanticTests(unittest.TestCase):
         self.assertIn("warden engine download model2vec", why)
 
     @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
-    def test_installed_checks_files_without_loading(self):
+    def test_available_checks_files_and_a_failed_load_names_the_fix(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp), \
-                mock.patch.object(model2vec, "_model2vec_embedder", side_effect=AssertionError("loaded")):
-            ok, why = model2vec.installed()
+                mock.patch.dict(model2vec._model_slot, {"key": None, "embed": None}):
+            ok, why = model2vec.available()
             self.assertFalse(ok)
             self.assertIn("not downloaded", why)
             snap = pathlib.Path(tmp, "models--minishlab--potion-base-32M", "snapshots", model2vec.DEFAULT_REVISION)
@@ -176,8 +176,10 @@ class SemanticTests(unittest.TestCase):
             pathlib.Path(tmp, "models--minishlab--potion-base-32M", "refs").mkdir()
             pathlib.Path(tmp, "models--minishlab--potion-base-32M", "refs", "main").write_text(model2vec.DEFAULT_REVISION)
             for f in model2vec._REQUIRED_FILES:
-                (snap / f).write_text("{}")
-            self.assertEqual(model2vec.installed(), (True, "installed, weights present"))
+                (snap / f).write_text("{}")  # present, but not a model
+            self.assertEqual(model2vec.available(), (True, "ok"))  # a file check: no load
+            with self.assertRaisesRegex(RuntimeError, "run: warden engine download model2vec"):
+                model2vec.rank("dig", _entries())
 
     @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
     def test_available_reports_incomplete_snapshot(self):
@@ -198,7 +200,7 @@ class SemanticTests(unittest.TestCase):
             os.environ.pop("HF_HUB_DISABLE_PROGRESS_BARS", None)  # else a setdefault would pass unseen
             before = dict(os.environ)
             with mock.patch("huggingface_hub.snapshot_download", return_value="/fake") as dl:
-                model2vec.download()
+                _hub.download("m", "r", ["config.json"])
             bar = dl.call_args.kwargs["tqdm_class"](total=1)
             self.assertTrue(bar.disable)  # silenced per call instead
             bar.close()

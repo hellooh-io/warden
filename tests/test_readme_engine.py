@@ -11,7 +11,8 @@ sys.path.insert(0, str(ROOT))
 
 from tests.fixtures.route_eval import CATALOGS
 from warden import engines
-from warden.routing import _validate_routing, plan_route
+from warden.registry import Registry
+from warden.routing import _validate_routing, plan_route, save_routing
 
 
 def readme_example() -> str:
@@ -25,6 +26,7 @@ class ReadmeEngineTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
+        self.tmp = tmp.name
         pathlib.Path(tmp.name, "my_engine.py").write_text(readme_example())
         for patch in (mock.patch.object(sys, "path", [tmp.name] + sys.path),
                       mock.patch.dict(sys.modules), mock.patch.dict(engines._loaded)):
@@ -45,10 +47,11 @@ class ReadmeEngineTests(unittest.TestCase):
 
     def test_example_honors_the_contract(self):
         engine = engines.get_engine("my_engine:WordMatch")
-        self.assertEqual((engine.name, engine.available({})), ("wordmatch", (True, "ok")))
+        self.assertEqual(engine.available({}), (True, "ok"))
         self.assertTrue(engine.summary)
         with self.assertRaises(ValueError):
-            _validate_routing({"engine": {"name": "my_engine:WordMatch", "colour": "red"}})
+            save_routing(Registry(path=pathlib.Path(self.tmp, "c.json")),
+                         {"engine": {"name": "my_engine:WordMatch", "colour": "red"}}, check_engine=True)
 
 
 if __name__ == "__main__":

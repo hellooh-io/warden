@@ -2,21 +2,16 @@
 
 An engine is any object with:
 
-- ``name: str`` and ``summary: str`` (one line: why you would select it),
+- ``summary: str``: one line, why you would select it,
 - ``validate(options) -> options`` for its own config keys (unknown keys raise ValueError),
-- ``available(options) -> (ok, why)``, offline and never raising,
+- ``available(options) -> (ok, why)``: offline, cheap (no model load), never raising,
 - ``rank(task, entries, options) -> Decision``,
-- optionally ``download(options) -> path`` when it has weights to fetch,
-- optionally ``installed(options) -> (ok, why)``: a cheap check (no model load) that
-  ``warden engine list`` and ``warden engine use`` call in place of ``available``,
-- optionally ``shared_keys``: the routing keys it uses, default ``("tie_window", "top_k")``.
-  Routing fills their defaults; any shared key the engine does not list reaches its
-  ``validate`` like any other option (so it can reject it).
+- optionally ``download(options) -> path`` when it has weights to fetch.
 
-``options`` is the ``routing.engine`` block without ``name`` and the engine's shared keys
-(``engine_options``). Engines only rank: exclude, descriptions, priority_order, rule
-prefer, the tie window, top_k and fallback stay in routing. ``fuzzy`` is the built-in
-lexical path in routing, so ``rank`` is only ever called on the other engines.
+``options`` is the ``routing.engine`` block without ``name``, ``tie_window`` and ``top_k``,
+which routing reads itself. Engines only rank: exclude, descriptions, priority_order,
+rule prefer, the tie window, top_k and fallback stay in routing. ``fuzzy`` is the built-in
+lexical path in routing, so it has no ``rank``.
 
 ``get_engine(name)`` takes a built-in name or a ``module:attr`` import path whose
 attr is called with no arguments to make the engine. Imports are lazy, and
@@ -26,7 +21,7 @@ engine code through ``safe``: it is code from config, and stdout is the MCP tran
 import contextlib
 import importlib
 import sys
-from typing import Any, Callable, Optional, Protocol
+from typing import Any, Callable, Optional
 
 BUILTINS = {
     "fuzzy": "warden.engines.fuzzy:Fuzzy",
@@ -34,7 +29,7 @@ BUILTINS = {
     "laya": "warden.engines.laya:Laya",
     "delegate": "warden.engines.delegate:Delegate",
 }
-SHARED_KEYS = ("tie_window", "top_k")
+ROUTING_KEYS = ("name", "tie_window", "top_k")  # read by routing, never passed to an engine
 
 _loaded: dict[str, Any] = {}  # name -> engine instance, made once per process
 
@@ -59,23 +54,12 @@ class Decision(list):
         self.reasons = reasons
 
 
-class Engine(Protocol):
-    name: str
-    summary: str
-
-    def validate(self, options: dict[str, Any]) -> dict[str, Any]: ...
-
-    def available(self, options: dict[str, Any]) -> tuple[bool, str]: ...
-
-    def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision: ...
-
-
 def is_known(name: str) -> bool:
     """A built-in name or an import path: anything else is a config error."""
     return name in BUILTINS or ":" in name
 
 
-def get_engine(name: str) -> Engine:
+def get_engine(name: str) -> Any:
     """The engine for a built-in name or a ``module:attr`` path. Raises on an unknown name or a failed import."""
     if name not in _loaded:
         if not is_known(name):
@@ -89,12 +73,20 @@ def safe(fn: Callable[..., Any], *args: Any) -> tuple[Any, Optional[BaseExceptio
     """``(fn(*args), None)``, or ``(None, exc)`` when engine code fails (SystemExit included).
 
     Its stdout goes to stderr. KeyboardInterrupt still stops the process.
+    redirect_stdout swaps the process-wide sys.stdout, so it is not thread-safe: two
+    threads can restore each other's stream. The stdio MCP server does not depend on it:
+    mcp>=2 moves its wire off fd 1 while it serves, so a stray print cannot corrupt the
+    transport. This redirect only keeps such output readable on stderr; no lock is taken.
     """
     try:
         with contextlib.redirect_stdout(sys.stderr):
             return fn(*args), None
     except (Exception, SystemExit) as exc:
         return None, exc
+
+
+def describe(exc: BaseException) -> str:
+    return f"{type(exc).__name__}: {exc}"
 
 
 def importable(module: str) -> bool:
@@ -105,33 +97,41 @@ def importable(module: str) -> bool:
     return importlib.util.find_spec(module) is not None
 
 
-def describe(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {exc}"
-
-
-def shared_keys(engine: Any) -> tuple[str, ...]:
-    return tuple(getattr(engine, "shared_keys", SHARED_KEYS))
-
-
-def engine_options(block: dict[str, Any], engine: Any = None) -> dict[str, Any]:
-    """The engine's own options: the block without ``name`` and the shared keys it uses."""
-    shared = shared_keys(engine)
-    return {k: v for k, v in block.items() if k != "name" and k not in shared}
+def engine_options(block: dict[str, Any]) -> dict[str, Any]:
+    """The engine's own options: the block without the keys routing reads."""
+    return {k: v for k, v in block.items() if k not in ROUTING_KEYS}
 
 
 def prepare(block: dict[str, Any]) -> tuple[Any, Optional[dict[str, Any]], Optional[BaseException]]:
     """Load the block's engine and validate its options, safely: ``(engine, options, error)``.
 
     ``engine`` is None when it will not load; ``options`` is None when validate() fails
-    (a ValueError is a config error, anything else a broken engine) or returns a non-dict.
+    or returns a non-dict.
     """
     engine, exc = safe(get_engine, block.get("name"))
     if exc is not None:
         return None, None, exc
-    options, exc = safe(lambda: engine.validate(engine_options(block, engine)))
+    options, exc = safe(lambda: engine.validate(engine_options(block)))
     if exc is None and not isinstance(options, dict):
         exc = TypeError("validate() did not return a dict")
     return engine, (None if exc else options), exc
+
+
+def merge_engine(stored: Any, new: Optional[dict[str, Any]]) -> tuple[Optional[dict[str, Any]], list[str]]:
+    """The engine block to write, and the stored keys it dropped.
+
+    It merges onto `stored` only when `new` names the same engine (or none) and `stored`
+    still validates; otherwise it starts fresh. A None value deletes a key; `new` None
+    deletes the block.
+    """
+    if new is None:
+        return None, []
+    stored = stored if isinstance(stored, dict) else {}
+    name = new.get("name", stored.get("name"))
+    keep = name == stored.get("name") and prepare(stored)[2] is None
+    merged = {**(stored if keep else {}), **new, "name": name}
+    dropped = [] if keep else sorted(k for k in stored if k != "name" and k not in new)
+    return {k: v for k, v in merged.items() if v is not None}, dropped
 
 
 def label(entry: dict[str, Any]) -> str:

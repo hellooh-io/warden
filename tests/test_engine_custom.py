@@ -91,11 +91,13 @@ class AdminRestrictionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = pathlib.Path(tmp, "config.json")
             with mock.patch.dict("os.environ", {"WARDEN_CONFIG": str(cfg), "WARDEN_HOME": tmp}):
-                cfg.write_text(json.dumps({"routing": {"mode": "ask", "engine": {"name": "model2vec", "top_k": 99}}}))
-                with self.assertRaisesRegex(ValueError, "top_k"):
+                cfg.write_text(json.dumps({"routing": {"mode": "ask", "engine": {"name": "model2vec", "top_k": 999}}}))
+                with self.assertRaisesRegex(ValueError, "top_k.*warden engine use fuzzy"):
                     asyncio.run(server.admin("get_routing"))  # hand-edited structure still fails loudly
                 got = asyncio.run(server.admin("set_routing", {"engine": {"name": "laya"}}))
-                self.assertEqual((got["mode"], got["engine"]["name"], got["engine"]["top_k"]), ("ask", "laya", 5))
+                self.assertEqual((got["mode"], got["engine"], got["dropped"]), ("ask", {"name": "laya"}, ["top_k"]))
+                with self.assertRaisesRegex(ValueError, "unknown key.*warden engine use fuzzy"):
+                    asyncio.run(server.admin("set_routing", {"engine": {"name": "laya", "floor": 1}}))
                 cfg.write_text(json.dumps({"routing": None}))
                 got = asyncio.run(server.admin("set_routing", {"engine": {"name": "delegate"}}))
                 self.assertEqual(got["engine"], {"name": "delegate"})

@@ -168,7 +168,7 @@ class ServerToolTests(unittest.TestCase):
 
         asyncio.run(server.admin("set_routing", {"engine": {"name": "model2vec"}}))
         got3 = asyncio.run(server.admin("get_routing"))
-        self.assertEqual(got3["engine"]["top_k"], 5)
+        self.assertEqual(got3["engine"], {"name": "model2vec"})  # defaults apply at route time, never stored
         self.assertEqual(got3["mode"], "ask")  # a partial update keeps the other keys
 
         # No name, or the same name: merge onto the stored block.
@@ -186,7 +186,7 @@ class ServerToolTests(unittest.TestCase):
         # Another name replaces the block, so the old engine's options never reach the new one.
         asyncio.run(server.admin("set_routing", {"engine": {"model": "m", "revision": "r"}}))
         got6 = asyncio.run(server.admin("set_routing", {"engine": {"name": "fuzzy"}}))["engine"]
-        self.assertEqual(got6, {"name": "fuzzy", "tie_window": 0.05, "top_k": 5})
+        self.assertEqual(got6, {"name": "fuzzy"})
         self.assertNotIn("engine", asyncio.run(server.admin("set_routing", {"engine": None})))
 
     # -- admin: set_auto_start (persists, restart-gated, no live rebuild) --- #

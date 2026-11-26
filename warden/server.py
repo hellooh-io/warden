@@ -17,6 +17,7 @@ from . import autostart as _autostart
 from . import migrate as _M
 from . import registry as _R
 from . import routing as _routing
+from .engines import merge_engine
 from .catalog import build_tool_catalog, load_skills
 from .claude_env import ClaudeEnv as _ClaudeEnv
 from .downstream import call_downstream_tool
@@ -192,24 +193,25 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         if isinstance(eng, dict) and ":" in str(eng.get("name", "")):
             raise ValueError("admin set_routing takes only built-in engine names: a module:attr engine "
                              "runs code from config, so set it with `warden engine use` or the config file")
-        stored = reg.routing.pop("engine", None) if "engine" in params else None  # replaced, never validated
+        stored = reg.routing.pop("engine", None) if "engine" in params else None  # replaced, never validated as stored
         block = _routing.load_routing(reg)
         for key in ("mode", "priority_order", "exclude", "rules", "descriptions"):
             if key in params:
                 block[key] = params[key]
+        dropped = []
         if "engine" in params:
             eng = params["engine"]
-            if isinstance(eng, dict):  # merge onto the same engine's stored block; None clears a key
-                stored = stored if isinstance(stored, dict) else {}
-                if eng.get("name", stored.get("name")) == stored.get("name"):
-                    eng = {**stored, **eng}
-                eng = {k: v for k, v in eng.items() if v is not None}
+            if isinstance(eng, dict) or eng is None:  # merge onto the same engine's block; None deletes
+                eng, dropped = merge_engine(stored, eng)
             if eng is None:
                 block.pop("engine", None)  # back to fuzzy, the default
             else:
                 block["engine"] = eng
-        _routing.save_routing(reg, block)
-        return _routing.load_routing(reg)
+        _routing.save_routing(reg, block, check_engine="engine" in params)
+        out = _routing.load_routing(reg)
+        if dropped:
+            out["dropped"] = dropped  # stored engine keys that no longer applied
+        return out
     if action == "register_mcp":
         _R.add_mcp_server(reg, params["name"], params["command"], params.get("args"), params.get("env"))
         _R.save_registry(reg); _sync_config_from(reg); await _rebuild_catalog()

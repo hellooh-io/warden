@@ -8,7 +8,7 @@ from unittest import mock
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.fixtures.fake_engine import FakeEngine, patch_engines
 from warden import engines
-from warden.engines import laya, model2vec
+from warden.engines import _hub, laya, model2vec
 
 class CliTests(unittest.TestCase):
     def _env(self, tmp):
@@ -378,7 +378,7 @@ class EngineCliTests(unittest.TestCase):
                 _, _, err = self._run(["engine", "use", "model2vec"], env)
             self.assertIn("note: engine model2vec unavailable: no weights here; route() will fall back to fuzzy", err)
             self._run(["engine", "use", "laya"], env)
-            self.assertEqual(self._eng(env), {"name": "laya", "tie_window": 0.05, "top_k": 5})
+            self.assertEqual(self._eng(env), {"name": "laya"})
             rc, out, _ = self._run(["routing", "show"], env)
             self.assertEqual(json.loads(out)["priority_order"], ["a"])
 
@@ -388,13 +388,21 @@ class EngineCliTests(unittest.TestCase):
             for argv, part in ((["engine", "use", "model2vec", "--tie-window", "2"], "tie_window"),
                                (["engine", "use", "model2vec", "--option", "floor=1"], "floor"),
                                (["engine", "use", "model2vec", "--option", "model"], "KEY=VALUE"),
-                               (["engine", "use", "bert"], "unknown engine"),
+                               (["engine", "use", "bert"], "routing.engine.name must be"),
                                (["engine", "use", "no_such_module_xyz:E"], "No module named")):
                 with self.subTest(argv=argv):
                     rc, _, err = self._run(argv, env)
                     self.assertEqual(rc, 2)
                     self.assertIn(part, err)
+                    self.assertNotIn("Traceback", err)
             self.assertIsNone(self._eng(env))
+
+    def test_engine_use_drops_stored_keys_that_no_longer_validate(self):
+        self._write_config({"routing": {"engine": {"name": "model2vec", "floor": 1, "top_k": 4}}})
+        rc, out, err = self._run(["engine", "use", "model2vec", "--tie-window", "0.1"])
+        self.assertEqual(rc, 0)
+        self.assertIn("note: dropped stored engine key(s): floor, top_k", err)
+        self.assertEqual(self._eng(self.tmp_env), {"name": "model2vec", "tie_window": 0.1})
 
     def test_engine_list_shows_each_engine(self):
         with _fake_engine(_oracle_rank, ok=False, why="no weights here"):
@@ -431,41 +439,37 @@ class EngineCliTests(unittest.TestCase):
         self.assertEqual(self._run(["routing", "show"])[0], 0)
         rc, _, _ = self._run(["engine", "use", "laya"])
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(cfg.read_text())["routing"]["engine"], {"name": "laya", "tie_window": 0.05, "top_k": 5})
+        self.assertEqual(json.loads(cfg.read_text())["routing"]["engine"], {"name": "laya"})
 
     def test_null_routing_block_reads_as_none(self):
         self._write_config({"routing": None})
         self.assertEqual(self._run(["engine", "use", "delegate"])[0], 0)
         self.assertEqual(self._eng(self.tmp_env), {"name": "delegate"})
 
-    def test_engine_use_probes_cheaply(self):
-        loads = mock.Mock(side_effect=AssertionError("engine use loaded a model"))
-        with mock.patch.object(model2vec, "available", loads), \
-                mock.patch.object(model2vec, "installed", return_value=(False, "no weights (x)")):
-            rc, _, err = self._run(["engine", "use", "model2vec"])
-        self.assertEqual(rc, 0)
-        self.assertIn("note: engine model2vec unavailable: no weights (x)", err)
-        loads.assert_not_called()
-
-    def test_engine_list_never_loads_a_model(self):
-        loads = mock.Mock(side_effect=AssertionError("engine list loaded a model"))
-        with mock.patch.object(model2vec, "available", loads), mock.patch.object(laya, "laya_available", loads), \
-                mock.patch.object(model2vec, "installed", return_value=(True, "installed, weights present")), \
-                mock.patch.object(laya, "laya_installed", return_value=(False, "laya not installed (x)")):
+    def test_engine_use_and_list_never_load_a_model(self):
+        loads = mock.Mock(side_effect=AssertionError("loaded a model"))
+        with mock.patch.object(model2vec, "_model2vec_embedder", loads), mock.patch.object(laya, "_laya_agent", loads):
             rc, out, _ = self._run(["engine", "list"])
-        self.assertEqual(rc, 0)
-        self.assertIn("model2vec: installed, weights present\n", out)
-        self.assertIn("laya: unavailable: laya not installed (x)\n", out)
-        self.assertIn("delegate: available\n", out)
+            self.assertEqual(rc, 0)
+            self.assertIn("delegate: available\n", out)
+            for name in ("model2vec", "laya"):
+                self.assertEqual(self._run(["engine", "use", name])[0], 0)
         loads.assert_not_called()
 
-    def test_engine_use_delegate_rejects_top_k(self):
-        rc, _, err = self._run(["engine", "use", "delegate", "--top-k", "3"])
-        self.assertEqual(rc, 2)
-        self.assertIn("max_candidates", err)
-        rc, out, _ = self._run(["engine", "use", "delegate", "--option", "max_candidates=8"])
+    def test_engine_list_shows_the_validate_message_for_bad_options(self):
+        self._write_config({"routing": {"engine": {"name": "model2vec", "floor": 1}}})
+        rc, out, _ = self._run(["engine", "list"])
         self.assertEqual(rc, 0)
-        self.assertEqual(json.loads(out.split("engine: ", 1)[1])["max_candidates"], 8)
+        self.assertIn("model2vec (active): unavailable: ValueError: unknown key(s): floor", out)
+
+    def test_engine_use_delegate_takes_top_k_only(self):
+        rc, out, _ = self._run(["engine", "use", "delegate", "--top-k", "30"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.split("engine: ", 1)[1]), {"name": "delegate", "top_k": 30})
+        rc, _, err = self._run(["engine", "use", "delegate", "--option", "max_candidates=8"])
+        self.assertEqual(rc, 2)
+        self.assertIn("delegate takes only top_k", err)
+        self.assertIn("warden engine use fuzzy", err)
 
     def test_eval_delegate_says_it_needs_an_agent(self):
         rc, _, err = self._run(["engine", "eval", "--engine", "delegate"])
@@ -478,15 +482,15 @@ class EngineCliTests(unittest.TestCase):
                 run(argv, env=self.tmp_env)
 
     def test_download_prints_path_to_stderr_only(self):
-        with mock.patch.object(model2vec, "download", return_value="/fake/snapshot") as dl:
+        with mock.patch.object(_hub, "download", return_value="/fake/snapshot") as dl:
             rc, out, err = self._run(["engine", "download"])
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")
         self.assertIn("/fake/snapshot", err)
-        dl.assert_called_once_with()
+        dl.assert_called_once_with(model2vec.DEFAULT_MODEL, model2vec.DEFAULT_REVISION, model2vec._MODEL_FILES)
 
     def test_download_laya_fetches_both_pins_and_links_the_reader(self):
-        with mock.patch.object(laya, "download", return_value="/fake/laya") as dl, \
+        with mock.patch.object(_hub, "download", return_value="/fake/laya") as dl, \
                 mock.patch.object(laya, "_reader_link") as link:
             rc, out, err = self._run(["engine", "download", "laya"])
         self.assertEqual((rc, out), (0, ""))
@@ -521,9 +525,9 @@ class EngineCliTests(unittest.TestCase):
 
     def test_download_uses_the_configured_pin(self):
         self._run(["engine", "use", "model2vec", "--option", "model=m", "--option", "revision=r"])
-        with mock.patch.object(model2vec, "download", return_value="/fake") as dl:
+        with mock.patch.object(_hub, "download", return_value="/fake") as dl:
             self.assertEqual(self._run(["engine", "download", "model2vec"])[0], 0)
-        dl.assert_called_once_with(model="m", revision="r")
+        dl.assert_called_once_with("m", "r", model2vec._MODEL_FILES)
 
     def test_eval_laya_shovel_miss_does_not_fail_gate(self):
         backends = {"model2vec": FakeEngine(_oracle_rank, lambda options: (True, "ok")),

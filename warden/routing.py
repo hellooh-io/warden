@@ -10,6 +10,7 @@ import sys
 from fnmatch import fnmatch
 
 from . import engines
+from .engines.delegate import DEFAULT_TOP_K as DELEGATE_TOP_K
 from .registry import save_registry
 from .search import score
 
@@ -20,9 +21,10 @@ CONTEXT_BOOST = 2
 
 DEFAULT_ROUTING = {"mode": "auto", "priority_order": [], "exclude": [], "rules": []}
 
-# routing.engine keys routing owns (engines.SHARED_KEYS), filled only for an engine that uses
-# them; every other key (beside name) is the engine's own option.
+# routing.engine keys routing reads, with their defaults applied at use time (never stored);
+# every other key (beside name) is the engine's own option.
 ENGINE_DEFAULTS = {"tie_window": 0.05, "top_k": 5}
+RECOVER = "to go back to the default, run `warden engine use fuzzy`"
 
 _warned = set()  # fallback reasons already reported on stderr this process
 
@@ -36,17 +38,24 @@ def load_routing(reg) -> dict:
     A stored block is validated the same way ``save_routing`` validates on the
     write path: a corrupt hand-edited ``routing`` fails loudly with ``ValueError``
     (consistent with ``config.load_config`` rejecting a non-object config). The
-    exception is the engine's own code: an engine that will not import or build,
-    and its options, are not checked here. ``route()`` validates them once per call
-    and falls back to fuzzy, saying why, so engine code can never lock the config.
+    engine itself is never imported here: an engine that will not import or build,
+    or rejects its options, is found by ``route()``, which falls back to fuzzy and says why.
     """
     raw = getattr(reg, "routing", None) or {}
-    return _validate_routing(raw, check_engine=False)
+    return _validate_routing(raw)
 
 
-def save_routing(reg, routing) -> None:
-    """Validate ``routing``, store the normalized block on ``reg``, persist it."""
+def save_routing(reg, routing, check_engine=False) -> None:
+    """Validate ``routing``, store the normalized block on ``reg``, persist it.
+
+    ``check_engine``: the engine block changed (``warden engine use``, admin ``set_routing``
+    with ``engine``), so also load the engine and run its ``validate`` before writing.
+    """
     block = _validate_routing(routing)
+    if check_engine and "engine" in block:
+        _, _, exc = engines.prepare(block["engine"])
+        if exc is not None:
+            raise ValueError(f"routing.engine ({block['engine']['name']}): {engines.describe(exc)}; {RECOVER}")
     reg.routing = block
     save_registry(reg)
 
@@ -82,7 +91,7 @@ def _normalize_ext(value):
     return value.lstrip(".").lower()
 
 
-def _validate_routing(routing, check_engine=True) -> dict:
+def _validate_routing(routing) -> dict:
     if not isinstance(routing, dict):
         raise ValueError("routing block must be a JSON object")
 
@@ -107,7 +116,7 @@ def _validate_routing(routing, check_engine=True) -> dict:
         "rules": norm_rules,
     }
     if "engine" in routing:  # absent stays absent (fuzzy), so the block is unchanged from before
-        out["engine"] = _validate_engine(routing["engine"], check_engine)
+        out["engine"] = _validate_engine(routing["engine"])
     if "descriptions" in routing:  # absent stays absent, like engine
         descs = routing["descriptions"]
         if not isinstance(descs, dict) or not all(isinstance(v, str) and v.strip() for v in descs.values()):
@@ -121,29 +130,21 @@ def _is_num(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _validate_engine(block, check_engine=True) -> dict:
+def _validate_engine(block) -> dict:
+    """The block's shape only: the engine is never imported here (see load_routing)."""
     if not isinstance(block, dict):
-        raise ValueError("routing.engine must be an object")
+        raise ValueError(f"routing.engine must be an object; {RECOVER}")
     name = block.get("name")
     if not isinstance(name, str) or not engines.is_known(name):
-        raise ValueError(f"routing.engine.name must be {', '.join(engines.BUILTINS)} or module:attr, got {name!r}")
-    engine, _ = engines.safe(engines.get_engine, name)  # None: will not load, so route() falls back and says why
-    shared = engines.shared_keys(engine)
-    out = {"name": name, **{k: v for k, v in ENGINE_DEFAULTS.items() if k in shared},
-           **{k: block[k] for k in shared if k in block}}
-    if "tie_window" in out and (not _is_num(out["tie_window"]) or not 0 <= out["tie_window"] <= 1):
-        raise ValueError("routing.engine.tie_window must be a number in [0, 1]")
-    top_k = out.get("top_k", 1)
-    if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 20:
-        raise ValueError("routing.engine.top_k must be an integer from 1 to 20")
-    options = {k: v for k, v in block.items() if k not in out}
-    if check_engine and engine is not None:
-        checked, exc = engines.safe(lambda: engine.validate(dict(options)))
-        if isinstance(exc, ValueError):  # the only config error from engine code
-            raise ValueError(f"routing.engine ({name}): {exc}") from None
-        if exc is None and isinstance(checked, dict):
-            options = checked  # anything else is a broken engine: route() falls back and says why
-    return {**out, **options}
+        raise ValueError(f"routing.engine.name must be {', '.join(engines.BUILTINS)} or module:attr, "
+                         f"got {name!r}; {RECOVER}")
+    tw = block.get("tie_window", 0)
+    if not _is_num(tw) or not 0 <= tw <= 1:
+        raise ValueError(f"routing.engine.tie_window must be a number in [0, 1]; {RECOVER}")
+    top_k = block.get("top_k", 1)
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 100:
+        raise ValueError(f"routing.engine.top_k must be an integer from 1 to 100; {RECOVER}")
+    return dict(block)
 
 
 def _validate_rule(rule, idx) -> dict:
@@ -359,9 +360,9 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
         delegate = getattr(ranked, "delegate", None)  # the calling agent picks (delegate)
         if not all(math.isfinite(raw) for raw, _ in ranked):
             raise ValueError("engine returned a non-finite score")
-        shared = engines.shared_keys(engine)
-        top_k = block.get("top_k", ENGINE_DEFAULTS["top_k"]) if "top_k" in shared else None
-        tw = block.get("tie_window", ENGINE_DEFAULTS["tie_window"]) if "tie_window" in shared else 0
+        # A delegated list is read by a subagent, so its default cut is longer (decided: no tie window).
+        top_k = block.get("top_k", DELEGATE_TOP_K if delegate else ENGINE_DEFAULTS["top_k"])
+        tw = block.get("tie_window", ENGINE_DEFAULTS["tie_window"])
         notes = list(getattr(ranked, "reasons", None) or [])
         rows, seen = [], set()
         for (raw, entry), note in zip(ranked, notes + [None] * (len(ranked) - len(notes))):
@@ -421,7 +422,7 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
             out["delegate"] = delegate
         return out, None, None
     except Exception as exc:  # a malformed Decision must never break route()
-        return None, f"{type(exc).__name__}: {exc}", (name, type(exc).__name__)
+        return None, engines.describe(exc), (name, type(exc).__name__)
 
 
 # --------------------------------------------------------------------------- #

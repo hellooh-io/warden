@@ -16,10 +16,10 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.fixtures.fake_engine import FakeEngine, patch_engines
-from warden.engines import laya, model2vec, union
+from warden.engines import _hub, laya, model2vec, union
 from warden.routing import _validate_routing, plan_route
 
-HAVE_LAYA = laya.laya_available()[0]
+HAVE_LAYA = laya.Laya().available({})[0]  # files present (cheap)
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -63,7 +63,7 @@ def _no_m2v():
 
 def _route(agent, entries, routing=None, context=None):
     routing = _validate_routing({**(routing or {}), "engine": {"name": "laya"}})
-    rank = lambda task, entries, options: laya.laya_rank(task, entries, agent=agent)
+    rank = lambda task, entries, options: laya.Laya().rank(task, entries, {}, agent=agent)
     with _no_m2v(), patch_engines({"laya": FakeEngine(rank, lambda options: (True, "ok"))}):
         return plan_route(entries, "digging holes", context, routing, None)
 
@@ -72,7 +72,7 @@ class LayaEngineTests(unittest.TestCase):
     def test_auto_route_picks_choice_in_probability_order(self):
         agent = FakeAgent({"s0/t0": 0.1, "s1/t1": 0.8, "s2/t2": 0.1})
         with _no_m2v():
-            got = laya.laya_rank("digging holes", _entries(3), agent=agent)
+            got = laya.Laya().rank("digging holes", _entries(3), {}, agent=agent)
         self.assertEqual([qualified(e) for _, e in got], ["s1/t1", "s0/t0", "s2/t2"])
         self.assertIsNone(got.abstain)
         self.assertTrue(got.decided)
@@ -125,7 +125,7 @@ class LayaEngineTests(unittest.TestCase):
         self.assertEqual(qualified(_route(agent, _entries(3))["chosen"]), "s0/t0")
         review = FakeAgent({"s0/t0": 0.4, "s1/t1": 0.3, "s2/t2": 0.3}, unbound=True)
         with _no_m2v():
-            got = laya.laya_rank("digging holes", _entries(3), agent=review)
+            got = laya.Laya().rank("digging holes", _entries(3), {}, agent=review)
         self.assertIn("unbound (reported, not routed on)", got.abstain)
 
     def test_candidates_come_only_from_the_union(self):
@@ -136,7 +136,7 @@ class LayaEngineTests(unittest.TestCase):
         agent = FakeAgent()
         with mock.patch.object(model2vec, "available", return_value=(True, "ok")), \
                 mock.patch.object(model2vec, "rank", return_value=dense):
-            got = laya.laya_rank("shovel", lex + emb, agent=agent)
+            got = laya.Laya().rank("shovel", lex + emb, {}, agent=agent)
         names = [qualified(e) for _, e in got]
         self.assertEqual(len(names), laya.LAYA_CAP)
         self.assertEqual(len(set(names)), len(names))
@@ -148,10 +148,10 @@ class LayaEngineTests(unittest.TestCase):
             for f in ("vega_config.json", "engine.safetensors"):  # port, stats, config missing
                 pathlib.Path(tmp, f).write_text("{}")
             fake_laya = mock.Mock()
-            with mock.patch.object(model2vec, "_snapshot", return_value=tmp), \
+            with mock.patch.object(_hub, "_snapshot", return_value=tmp), \
                     mock.patch.dict(sys.modules, {"laya": fake_laya}), \
                     mock.patch.dict(laya._laya_slot, {"key": None, "agent": None}):
-                ok, why = laya.laya_available("m", "r" * 8)
+                ok, why = laya.Laya().available({"model": "m", "revision": "r" * 8})
                 self.assertFalse(ok)
                 self.assertIn("FileNotFoundError", why)
                 with self.assertRaisesRegex(FileNotFoundError, "port.safetensors"):
@@ -164,7 +164,7 @@ class LayaEngineTests(unittest.TestCase):
                 pathlib.Path(eng, f).write_text("{}")
             pathlib.Path(rdr, "config.json").write_text("{}")  # weights and tokenizer missing
             snap = lambda model, *a, **kw: rdr if model == laya.READER_MODEL else eng
-            with mock.patch.object(model2vec, "_snapshot", side_effect=snap), \
+            with mock.patch.object(_hub, "_snapshot", side_effect=snap), \
                     self.assertRaisesRegex(FileNotFoundError, "Qwen3.5-0.8B snapshot, missing: model.safetensors"):
                 laya._laya_paths("m", "r")
 
@@ -190,11 +190,11 @@ class LayaEngineTests(unittest.TestCase):
                 for f in files:
                     (d / f).write_text("{}")
             snap = lambda model, *a, **kw: str(reader) if model == laya.READER_MODEL else str(eng)
-            with mock.patch.object(model2vec, "_snapshot", side_effect=snap), \
+            with mock.patch.object(_hub, "_snapshot", side_effect=snap), \
                     mock.patch.object(laya, "importable", return_value=True):
                 with self.assertRaisesRegex(FileNotFoundError, "missing or stale"):
                     laya._laya_paths("m", "r")
-                ok, why = laya.laya_installed("m", "r" * 8)
+                ok, why = laya.Laya().available({"model": "m", "revision": "r" * 8})
                 self.assertFalse(ok)
                 self.assertIn("warden engine download laya", why)
                 self.assertFalse(os.path.lexists(laya._reader_link_path(str(reader))))  # nothing written
@@ -224,26 +224,29 @@ class LayaEngineTests(unittest.TestCase):
     def test_no_candidates_skips_the_model(self):
         agent = FakeAgent()
         with _no_m2v():
-            got = laya.laya_rank("zzzz", _entries(3), agent=agent)
+            got = laya.Laya().rank("zzzz", _entries(3), {}, agent=agent)
         self.assertEqual((list(got), agent.calls), ([], []))
 
     def test_first_sentence(self):
         self.assertEqual(laya._first_sentence("Dig holes. Then more."), "Dig holes.")
         self.assertEqual(laya._first_sentence(None), "")
 
-    def test_installed_checks_snapshots_without_loading(self):
+    def test_available_checks_files_and_a_failed_load_names_the_fix(self):
+        engine = laya.Laya()
         with mock.patch.object(laya, "importable", return_value=True), \
                 mock.patch.object(laya, "_laya_paths", return_value=("e", "r")) as paths, \
-                mock.patch.object(laya, "_laya_agent", side_effect=AssertionError("loaded")):
-            self.assertEqual(laya.laya_installed(), (True, "installed, weights present"))
+                mock.patch.object(laya, "_laya_agent", side_effect=OSError("corrupt weights")):
+            self.assertEqual(engine.available({}), (True, "ok"))  # a file check: no load
+            with _no_m2v(), self.assertRaisesRegex(RuntimeError, "run: warden engine download laya"):
+                engine.rank("digging holes", _entries(3), {})
             paths.side_effect = FileNotFoundError("missing")
-            ok, why = laya.laya_installed()
+            ok, why = engine.available({})
         self.assertFalse(ok)
         self.assertIn("warden engine download laya", why)
 
     def test_unavailable_when_laya_missing(self):
         with mock.patch.dict(sys.modules, {"laya": None}):
-            ok, why = laya.laya_available()
+            ok, why = laya.Laya().available({})
         self.assertFalse(ok)
         self.assertIn("warden[laya]", why)
 
@@ -270,7 +273,7 @@ class RealLayaTests(unittest.TestCase):
                 "from warden.engines import laya\n"
                 "from tests.fixtures.route_eval import CATALOGS\n"
                 "cat = CATALOGS['shovels']\n"
-                "got = laya.laya_rank(cat['cases'][0]['task'], cat['entries'])\n"
+                "got = laya.Laya().rank(cat['cases'][0]['task'], cat['entries'], {})\n"
                 "import sys; sys.stderr.write('device=%s n=%d' % (laya._laya_slot['agent'].device, len(got)))\n")
         proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": str(ROOT)}, timeout=600)

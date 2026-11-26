@@ -8,19 +8,19 @@ import contextlib
 import hashlib
 import json
 import math
-import os
 import sys
 import threading
 from typing import Any, Callable, Optional
 
 from . import Decision, check_pin, importable
+from . import _hub
+from ._hub import local_snapshot, weights_missing
 from ..search import _blob
 
 DEFAULT_MODEL = "minishlab/potion-base-32M"
 DEFAULT_REVISION = "1e5a03f8eeb2c98b928fbbd846f22f816360919f"
 
-# The files model2vec itself fetches (its get_all_model2vec_paths() + README.md). Without
-# allow_patterns, local_files_only rejects a snapshot that lacks the repo's unused ONNX files.
+# The files model2vec itself fetches (its get_all_model2vec_paths() + README.md).
 _MODEL_FILES = [
     "0_StaticEmbedding/model.safetensors", "0_StaticEmbedding/tokenizer.json", "config.json",
     "config_sentence_transformers.json", "model.safetensors", "tokenizer.json", "README.md",
@@ -48,40 +48,11 @@ def cosine(a: list[float], b: list[float], na: Optional[float] = None, nb: Optio
     return sum(x * y for x, y in zip(a, b)) / (na * nb)
 
 
-def _snapshot(model: str, revision: str, local_files_only: bool, files: list[str] = _MODEL_FILES) -> str:
-    with contextlib.redirect_stdout(sys.stderr):
-        from huggingface_hub import snapshot_download
-        from tqdm import tqdm
-
-        class _Silent(tqdm):  # per call, as model2vec does: no process-wide env or hub state
-            def __init__(self, *args: Any, **kwargs: Any) -> None:
-                kwargs["disable"] = True
-                super().__init__(*args, **kwargs)
-
-        return snapshot_download(
-            model, revision=revision, local_files_only=local_files_only, allow_patterns=files,
-            tqdm_class=_Silent,
-        )
-
-
-def _local_snapshot(model: str, revision: str, files: list[str], required: Optional[list[str]] = None) -> str:
-    """The local snapshot path; raises when any `required` file (default: all `files`) is missing."""
-    path = _snapshot(model, revision, local_files_only=True, files=files)
-    missing = [f for f in (files if required is None else required) if not os.path.isfile(os.path.join(path, f))]
-    if missing:  # local_files_only returns a partial snapshot as is
-        raise FileNotFoundError(f"incomplete {model} snapshot, missing: {', '.join(missing)}")
-    return path
-
-
-def weights_missing(what: str, engine: str, exc: BaseException) -> str:
-    return f"weights for {what} not downloaded or incomplete (run: warden engine download {engine}): {type(exc).__name__}"
-
-
 def _model2vec_embedder(model: str, revision: str) -> Embedder:
     key = (model, revision)
     with _load_lock:
         if _model_slot["key"] != key:
-            path = _local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)  # never a hub id at route time
+            path = local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)  # never a hub id at route time
             with contextlib.redirect_stdout(sys.stderr):
                 from model2vec import StaticModel
 
@@ -100,7 +71,10 @@ def rank(
 ) -> list[tuple[float, dict[str, Any]]]:
     """Every entry with its cosine to the task, best first (ties keep catalog order)."""
     if embed is None:
-        embed = _model2vec_embedder(model, revision)
+        try:
+            embed = _model2vec_embedder(model, revision)
+        except Exception as exc:  # available() is a file check; a failed load surfaces here, with the fix
+            raise RuntimeError(weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)) from exc
     texts = [_blob(e) for e in entries]
     # The blob also covers input_schema property names, so a schema-only change invalidates too.
     raw = json.dumps(
@@ -123,36 +97,18 @@ def rank(
     return scored
 
 
-def installed(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
-    """The package and the snapshot files are present: no model load."""
+def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
+    """The package and the snapshot files are present: a file check, no model load."""
     if not importable("model2vec"):
         return False, "model2vec not installed (pip install 'warden[semantic]')"
     try:
-        _local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)
-    except Exception as exc:
-        return False, weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)
-    return True, "installed, weights present"
-
-
-def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
-    """installed(), then a real load, so True means rank() can run."""
-    ok, why = installed(model, revision)
-    if not ok:
-        return ok, why
-    try:
-        _model2vec_embedder(model, revision)
+        local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)
     except Exception as exc:
         return False, weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)
     return True, "ok"
 
 
-def download(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION, files: list[str] = _MODEL_FILES) -> str:
-    """Fetch the weights into the Hugging Face cache; the CLI is the only caller."""
-    return _snapshot(model, revision, local_files_only=False, files=files)
-
-
 class Model2Vec:
-    name = "model2vec"
     summary = "Static embeddings (potion-base-32M): matches meaning, not just shared words; fast on CPU."
 
     def validate(self, options: dict[str, Any]) -> dict[str, Any]:
@@ -161,11 +117,9 @@ class Model2Vec:
     def available(self, options: dict[str, Any]) -> tuple[bool, str]:
         return available(**options)
 
-    def installed(self, options: dict[str, Any]) -> tuple[bool, str]:
-        return installed(**options)
-
     def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         return Decision(rank(task, entries, **options))
 
     def download(self, options: dict[str, Any]) -> str:
-        return download(**options)  # the configured model/revision, else the default pin
+        """The configured model/revision, else the default pin."""
+        return _hub.download(options.get("model", DEFAULT_MODEL), options.get("revision", DEFAULT_REVISION), _MODEL_FILES)

@@ -13,7 +13,7 @@ from typing import Any
 
 from . import Decision, check_pin, importable, union
 from . import label as _label
-from .model2vec import _local_snapshot, download, weights_missing
+from . import _hub
 
 # laya's vega engine (laya.Agent() since 0.5.0): the vega-U engine files vegaml.hub fetches,
 # read through the frozen Qwen3.5-0.8B reader. Both pinned; laya ships no pin for either.
@@ -67,8 +67,8 @@ def _reader_link(reader: str) -> str:
 
 def _laya_paths(model: str, revision: str) -> tuple[str, str]:
     """The engine and reader dirs, read-only: a missing or stale reader link is an error."""
-    engine = _local_snapshot(model, revision, _LAYA_FILES)
-    reader = _local_snapshot(READER_MODEL, READER_REVISION, _READER_FILES)
+    engine = _hub.local_snapshot(model, revision, _LAYA_FILES)
+    reader = _hub.local_snapshot(READER_MODEL, READER_REVISION, _READER_FILES)
     link = _reader_link_path(reader)
     if os.path.realpath(link) != os.path.realpath(reader):
         raise FileNotFoundError(f"reader link {link} is missing or stale")
@@ -88,88 +88,67 @@ def _laya_agent(model: str, revision: str) -> Any:
         return _laya_slot["agent"]
 
 
-def laya_rank(task: str, entries: list[dict[str, Any]], model: str = LAYA_MODEL,
-              revision: str = LAYA_REVISION, agent: Any = None) -> Decision:
-    """vega's probability per candidate, its choice first; abstains when vega routes to review.
-
-    The decision is vega's `route`/`choice` (calibrated), so the Decision is marked `decided`
-    and routing applies no tie window to these scores.
-    """
-    candidates = union(task, entries, LAYA_POOL, LAYA_CAP)[0]
-    out = Decision(decided=True)
-    if not candidates:
-        return out
-    if agent is None:
-        agent = _laya_agent(model, revision)
-    state, questions = laya_prompt(task, candidates)
-    with contextlib.redirect_stdout(sys.stderr):
-        answer = agent.predict(state, questions)["answers"]["tool"]
-    probs = answer["probabilities"]
-    pset = answer.get("prediction_set") or []
-    review = answer.get("route") == "review" or bool(answer.get("abstain"))
-    first = pset if review else [answer["choice"]]
-    out.extend((float(probs[_label(e)]), e) for e in candidates)
-    out.sort(key=lambda p: (_label(p[1]) not in first, -p[0]))  # stable: ties keep candidate order
-    if review:
-        why = []
-        if answer.get("abstain"):
-            why.append(f"abstain (p {answer.get('answer_confidence')})")
-        if len(pset) > 1:
-            why.append(f"ambiguous prediction_set of {len(pset)}")
-        if not why:
-            why.append(answer.get("route_reason") or "route review")
-        if answer.get("unbound"):
-            why.append("unbound (reported, not routed on)")
-        out.abstain = "laya review: " + ", ".join(why)
-    return out
-
-
-def laya_installed(model: str = LAYA_MODEL, revision: str = LAYA_REVISION) -> tuple[bool, str]:
-    """The package, both snapshots and the reader link are present: no model load."""
-    if not importable("laya"):
-        return False, "laya not installed (pip install 'warden[laya]')"
-    try:
-        _laya_paths(model, revision)
-    except Exception as exc:
-        return False, weights_missing(f"{model}@{revision[:8]} + {READER_MODEL}@{READER_REVISION[:8]}", "laya", exc)
-    return True, "installed, weights present"
-
-
-def laya_available(model: str = LAYA_MODEL, revision: str = LAYA_REVISION) -> tuple[bool, str]:
-    """laya_installed(), then a real load, so True means laya_rank() can run."""
-    ok, why = laya_installed(model, revision)
-    if not ok:
-        return ok, why
-    try:
-        _laya_agent(model, revision)
-    except Exception as exc:
-        return False, weights_missing(f"{model}@{revision[:8]} + {READER_MODEL}@{READER_REVISION[:8]}", "laya", exc)
-    return True, "ok"
-
-
-def laya_download(model: str = LAYA_MODEL, revision: str = LAYA_REVISION) -> str:
-    """Fetch the engine (pinned unless configured) and the pinned reader, then link the reader where vega looks."""
-    engine = download(model, revision, _LAYA_FILES)
-    reader = download(READER_MODEL, READER_REVISION, _READER_FILES)
-    _reader_link(reader)
-    return engine
+def _what(model: str, revision: str) -> str:
+    return f"{model}@{revision[:8]} + {READER_MODEL}@{READER_REVISION[:8]}"
 
 
 class Laya:
-    name = "laya"
     summary = "laya's vega engine (Qwen3.5-0.8B reader): a calibrated pick that abstains when unsure; heavy."
 
     def validate(self, options: dict[str, Any]) -> dict[str, Any]:
         return check_pin(options)
 
     def available(self, options: dict[str, Any]) -> tuple[bool, str]:
-        return laya_available(**options)
+        """The package, both snapshots and the reader link are present: a file check, no model load."""
+        model, revision = options.get("model", LAYA_MODEL), options.get("revision", LAYA_REVISION)
+        if not importable("laya"):
+            return False, "laya not installed (pip install 'warden[laya]')"
+        try:
+            _laya_paths(model, revision)
+        except Exception as exc:
+            return False, _hub.weights_missing(_what(model, revision), "laya", exc)
+        return True, "ok"
 
-    def installed(self, options: dict[str, Any]) -> tuple[bool, str]:
-        return laya_installed(**options)
+    def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any], agent: Any = None) -> Decision:
+        """vega's probability per candidate, its choice first; abstains when vega routes to review.
 
-    def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
-        return laya_rank(task, entries, **options)
+        The decision is vega's `route`/`choice` (calibrated), so the Decision is marked `decided`
+        and routing applies no tie window to these scores.
+        """
+        candidates = union(task, entries, LAYA_POOL, LAYA_CAP)[0]
+        out = Decision(decided=True)
+        if not candidates:
+            return out
+        if agent is None:
+            model, revision = options.get("model", LAYA_MODEL), options.get("revision", LAYA_REVISION)
+            try:
+                agent = _laya_agent(model, revision)
+            except Exception as exc:  # available() is a file check; a failed load surfaces here, with the fix
+                raise RuntimeError(_hub.weights_missing(_what(model, revision), "laya", exc)) from exc
+        state, questions = laya_prompt(task, candidates)
+        with contextlib.redirect_stdout(sys.stderr):
+            answer = agent.predict(state, questions)["answers"]["tool"]
+        probs = answer["probabilities"]
+        pset = answer.get("prediction_set") or []
+        review = answer.get("route") == "review" or bool(answer.get("abstain"))
+        first = pset if review else [answer["choice"]]
+        out.extend((float(probs[_label(e)]), e) for e in candidates)
+        out.sort(key=lambda p: (_label(p[1]) not in first, -p[0]))  # stable: ties keep candidate order
+        if review:
+            why = []
+            if answer.get("abstain"):
+                why.append(f"abstain (p {answer.get('answer_confidence')})")
+            if len(pset) > 1:
+                why.append(f"ambiguous prediction_set of {len(pset)}")
+            if not why:
+                why.append(answer.get("route_reason") or "route review")
+            if answer.get("unbound"):
+                why.append("unbound (reported, not routed on)")
+            out.abstain = "laya review: " + ", ".join(why)
+        return out
 
     def download(self, options: dict[str, Any]) -> str:
-        return laya_download(**options)
+        """The engine (the configured model/revision, else the pin) and the pinned reader, then the reader link."""
+        engine = _hub.download(options.get("model", LAYA_MODEL), options.get("revision", LAYA_REVISION), _LAYA_FILES)
+        _reader_link(_hub.download(READER_MODEL, READER_REVISION, _READER_FILES))
+        return engine

@@ -59,12 +59,17 @@ class DelegateTests(unittest.TestCase):
         self.assertEqual([c["reasons"][0] for c in got["candidates"]],
                          ["ranked by fuzzy"] * n + ["unranked (catalog order)"] * (len(SHOVELS) - n))
 
-    def test_max_candidates_caps_and_a_single_candidate_is_still_delegated(self):
-        got = _route("dig a hole", {"engine": {"max_candidates": 1}}, mode="auto", dense=SHOVELS)
+    def test_top_k_caps_and_a_single_candidate_is_still_delegated(self):
+        got = _route("dig a hole", {"engine": {"top_k": 1}}, mode="auto", dense=SHOVELS)
         self.assertEqual((len(got["candidates"]), got["single_option"], got["chosen"]), (1, True, None))
         self.assertIn("delegate", got)
-        with self.assertRaisesRegex(ValueError, "max_candidates"):
-            _route("x", {"engine": {"top_k": 1}})
+
+    def test_default_cut_is_twenty(self):
+        catalog = [{"type": "tool", "server": "s", "name": f"t{i}", "description": f"tool {i}"} for i in range(30)]
+        routing = _validate_routing({"engine": {"name": "delegate"}})
+        with mock.patch.object(model2vec, "available", return_value=(False, "x")):
+            got = plan_route(catalog, "zzz", None, routing, None)
+        self.assertEqual(len(got["candidates"]), delegate.DEFAULT_TOP_K)
 
     def test_exclude_applies_and_no_candidates_drops_the_instruction(self):
         got = _route("dig a hole", {"exclude": [e["name"] for e in SHOVELS]}, dense=[])
@@ -74,10 +79,9 @@ class DelegateTests(unittest.TestCase):
     def test_engine_contract(self):
         engine = get_engine("delegate")
         self.assertEqual(engine.available({}), (True, "ok"))
-        self.assertEqual(engine.validate({"max_candidates": "10"}), {"max_candidates": 10})
-        for bad in ({"model": "m"}, {"max_candidates": 0}, {"max_candidates": 101}, {"max_candidates": True},
-                    {"max_candidates": 2.0}):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
+        self.assertEqual(engine.validate({}), {})
+        for bad in ({"model": "m"}, {"max_candidates": 3}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "delegate takes only top_k"):
                 engine.validate(bad)
 
 

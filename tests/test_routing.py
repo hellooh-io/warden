@@ -155,46 +155,38 @@ class EngineConfigTests(unittest.TestCase):
     def test_absent_block_stays_absent(self):
         self.assertNotIn("engine", _validate_routing({}))
 
-    def test_defaults_fill(self):
-        got = _validate_routing({"engine": {"name": "model2vec"}})["engine"]
-        self.assertEqual(got, {"name": "model2vec", "tie_window": 0.05, "top_k": 5})
+    def test_no_defaults_are_written(self):
+        self.assertEqual(_validate_routing({"engine": {"name": "model2vec"}})["engine"], {"name": "model2vec"})
 
     def test_full_block_roundtrips(self):
-        block = {"name": "laya", "model": "m", "revision": "r", "tie_window": 0, "top_k": 20}
+        block = {"name": "laya", "model": "m", "revision": "r", "tie_window": 0, "top_k": 100}
         self.assertEqual(_validate_routing({"engine": block})["engine"], block)
 
-    def test_invalid_blocks_raise(self):
+    def test_invalid_shapes_raise_with_the_recovery(self):
         m2v = {"name": "model2vec"}
         for bad in ("on", {}, {"name": "bert"}, {"name": 3},
-                    {**m2v, "model": 3, "revision": "r"}, {**m2v, "model": "m", "revision": None},
-                    {**m2v, "model": "m"}, {**m2v, "revision": "r"},
                     {**m2v, "tie_window": 1.5}, {**m2v, "tie_window": -0.1}, {**m2v, "tie_window": True},
-                    {**m2v, "top_k": 0}, {**m2v, "top_k": 21}, {**m2v, "top_k": 2.0}, {**m2v, "top_k": True},
-                    {**m2v, "floor": 0.1}, {"name": "fuzzy", "model": "m"}):
-            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    {**m2v, "top_k": 0}, {**m2v, "top_k": 101}, {**m2v, "top_k": 2.0}, {**m2v, "top_k": True}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "warden engine use fuzzy"):
                 _validate_routing({"engine": bad})
 
-    def test_delegate_gets_no_shared_defaults_and_rejects_them(self):
-        self.assertEqual(_validate_routing({"engine": {"name": "delegate"}})["engine"], {"name": "delegate"})
-        for key, value in (("top_k", 3), ("tie_window", 0.1)):
-            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "max_candidates"):
-                _validate_routing({"engine": {"name": "delegate", key: value}})
-
-    def test_load_does_not_run_engine_validate(self):
+    def test_engine_options_are_checked_on_save_only_when_asked(self):
         with tempfile.TemporaryDirectory() as tmp:
             reg = _reg(tmp)
-            reg.routing = {"engine": {"name": "model2vec", "floor": 0.1}}  # save would refuse this
-            self.assertEqual(load_routing(reg)["engine"]["floor"], 0.1)  # route() falls back and says why
-
-    def test_unimportable_custom_engine_is_kept_for_route_to_report(self):
-        block = {"name": "no_such_module_xyz:Engine", "anything": 1}
-        self.assertEqual(_validate_routing({"engine": block})["engine"], {**block, "tie_window": 0.05, "top_k": 5})
+            for bad in ({"name": "model2vec", "model": 3, "revision": "r"}, {"name": "model2vec", "model": "m"},
+                        {"name": "model2vec", "floor": 0.1}, {"name": "fuzzy", "model": "m"},
+                        {"name": "delegate", "max_candidates": 3}, {"name": "no_such_module_xyz:E"}):
+                with self.subTest(bad=bad):
+                    with self.assertRaisesRegex(ValueError, "warden engine use fuzzy"):
+                        save_routing(reg, {"engine": bad}, check_engine=True)
+                    save_routing(reg, {"engine": bad})  # other writers never import the engine
+                    self.assertEqual(load_routing(load_registry(reg.path))["engine"], bad)
 
     def test_save_load_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             reg = _reg(tmp)
-            save_routing(reg, {"engine": {"name": "model2vec", "top_k": 3}})
-            self.assertEqual(load_routing(load_registry(reg.path))["engine"]["top_k"], 3)
+            save_routing(reg, {"engine": {"name": "model2vec", "top_k": 3}}, check_engine=True)
+            self.assertEqual(load_routing(load_registry(reg.path))["engine"], {"name": "model2vec", "top_k": 3})
 
 
 class PlanRouteTests(unittest.TestCase):
