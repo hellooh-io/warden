@@ -194,7 +194,8 @@ function toggle({ Text, Button }: Els, key: string, label: string, isOn: boolean
   )
   if (!press) return face
   return (
-    <Button key={key} plain label={`${label}: turn ${isOn ? 'off' : 'on'}`} onPress={press}>
+    // No `label`: a desktop draws a Button's label in place of its children.
+    <Button key={key} plain onPress={press}>
       {face}
     </Button>
   )
@@ -204,7 +205,7 @@ function toggle({ Text, Button }: Els, key: string, label: string, isOn: boolean
 function segmented({ Box, Text, Button }: Els, key: string, options: readonly (readonly [string, string])[], chosen: string, pick?: (id: string) => unknown, small = false) {
   const pad = small ? ' ' : '  '
   return (
-    <Box key={`seg-${key}`} flexDirection="row" backgroundColor={FILL} borderStyle="round" borderColor={EDGE}>
+    <Box key={`seg-${key}`} flexDirection="row" backgroundColor={FILL}>
       {options.map(([id, name]) => {
         const isChosen = id === chosen
         const face = (
@@ -215,7 +216,7 @@ function segmented({ Box, Text, Button }: Els, key: string, options: readonly (r
         return isChosen || !pick ? (
           <Box key={`seg-${key}-${id}`}>{face}</Box>
         ) : (
-          <Button key={`${key}-${id}`} plain label={name} onPress={() => pick(id)}>
+          <Button key={`${key}-${id}`} plain onPress={() => pick(id)}>
             {face}
           </Button>
         )
