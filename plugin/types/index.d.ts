@@ -26,6 +26,8 @@ export type WardenItem = {
   in_menu?: boolean
   /** A workflow's steps, by ref. */
   children?: string[]
+  /** A workflow's kind: `one` runs one of its steps (a router), `all` runs them in order. */
+  runs?: 'one' | 'all'
 }
 
 /** A workflow `warden workflow suggest` found. `recommended`: its steps share its name, as a router's do. */
@@ -53,6 +55,8 @@ export type Warden = {
   setSteps: (input: { workflow: string; steps: string[] }) => Promise<WardenOutcome>
   /** Shows a skill in the / menu, hides it, or (null) goes back to the default. */
   menu: (input: { ref: string; show: boolean | null }) => Promise<WardenOutcome>
+  /** Makes a workflow a router (runs one of its steps) or a sequence (runs them in order). */
+  setKind: (input: { workflow: string; kind: 'router' | 'sequence' }) => Promise<WardenOutcome>
   /** Workflows the skills imply (a skill whose SKILL.md names others), with `recommended` on the routers. */
   suggest: (input: { refresh?: boolean }) => Promise<WardenSuggestion[]>
   /** Loads a warden skill at every session start, or stops that. */

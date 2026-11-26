@@ -59,6 +59,8 @@ def build_parser():
     ws = wfsub.add_parser("set", help="set a workflow's child skills (replaces its list)")
     ws.add_argument("name"); ws.add_argument("children", nargs="+")
     wfsub.add_parser("suggest", help="JSON: workflows the skills imply (a skill that names others), native skills too")
+    wk = wfsub.add_parser("kind", help="router: runs one of its steps; sequence: runs them in order (default)")
+    wk.add_argument("name"); wk.add_argument("kind", choices=["router", "sequence"])
     wr = wfsub.add_parser("remove", help="remove a workflow; its children show again")
     wr.add_argument("name")
 
@@ -276,8 +278,12 @@ def _run_workflow(args, reg, cenv=None) -> int:
     from .visibility import validate_workflows
     sub = args.workflow_cmd
     if sub is None:
-        print("usage: warden workflow {set,suggest,remove}", file=sys.stderr); return 2
+        print("usage: warden workflow {set,kind,suggest,remove}", file=sys.stderr); return 2
     current = reg.workflows if isinstance(reg.workflows, dict) else {}
+    if sub == "kind":
+        reg.routers = [r for r in reg.routers if r != args.name] + ([args.name] if args.kind == "router" else [])
+        R.save_registry(reg)
+        print(f"workflow {args.name}: {args.kind}"); return 0
     if sub == "suggest":
         from .status import suggest
         print(json.dumps({"suggestions": suggest(reg, cenv or ClaudeEnv(None))}, indent=2)); return 0

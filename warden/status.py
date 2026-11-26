@@ -112,6 +112,9 @@ def status(reg, cenv) -> dict[str, Any]:
                       "migration": _migration_for(reg, "mcp", name) if warden else None})
 
     _mark_workflows(items, reg.workflows if isinstance(reg.workflows, dict) else {}, reg.menu)
+    for i in items:
+        if i["kind"] == "skill" and i["children"]:
+            i["runs"] = "one" if (i["ref"] in reg.routers or i["name"] in reg.routers) else "all"
     return {"registry": str(reg.path), "items": items}
 
 

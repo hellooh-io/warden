@@ -91,14 +91,14 @@ test('Make workflow, then Add, keeps a step out of the model\'s skill list and t
   on('command.describe', (_$, e) => ({ description: e.description, isHidden: e.isHidden }))
   on('prompt.attachment', (_$, e) => ({ text: e.text }))
   on('skill.prompt', (_$, e) => ({ text: e.text }))
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'tab-workflows' })
   await ui.press({ key: 'make' })
   await ui.press({ key: 'make-alpha:scoping' })
   await ui.press({ key: 'add-alpha:plan' })
   expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:plan'])
   await ui.press({ key: 'done' })
-  expect((await ui.find({ type: 'Text', text: /^Step/ }))?.text).toBe('Step · out of context')
+  expect((await ui.find({ type: 'Text', text: /^Step · out of context$/ }))?.text).toBe('Step · out of context')
   await ui.unmount()
 
   const base = { description: 'd', isHidden: false, immediate: false, provider: { plugin: 'alpha', tier: 'user' } } as const
@@ -108,6 +108,21 @@ test('Make workflow, then Add, keeps a step out of the model\'s skill list and t
   expect((listing as { text: string }).text).toBe('- alpha:scoping: routes')
   const loaded = await $.skill.prompt({ skill: 'alpha:scoping', text: 'Route the request.' })
   expect(loaded.text).toContain('load it by this exact name with the Skill tool:\n- alpha:plan')
+})
+
+test('a router draws as a forked graph on desktop', async ($, on) => {
+  on('process.run', (_$, e) => {
+    const items = [
+      { kind: 'skill', name: 'building', plugin: 'a@m', ref: 'a:building', state: 'native', runs: 'one', children: ['a:exec', 'a:ship'], workflows: [] },
+      { kind: 'skill', name: 'exec', plugin: 'a@m', ref: 'a:exec', state: 'native', workflows: ['a:building'], children: [] },
+      { kind: 'skill', name: 'ship', plugin: 'a@m', ref: 'a:ship', state: 'native', workflows: ['a:building'], children: [] },
+    ]
+    return ran(e.argv[1] === 'status' ? JSON.stringify({ registry: '/r', items }) : JSON.stringify({ suggestions: [] }))
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab-workflows' })
+  expect((await ui.find({ type: 'Text', text: /^Runs one of/ }))?.text).toContain('Runs one of')
+  await ui.unmount()
 })
 
 test('the Skills tab hides a skill from the / menu', async ($, on) => {

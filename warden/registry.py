@@ -23,6 +23,9 @@ class Registry:
     hidden: list[str] = field(default_factory=list)
     # Skill ref -> whether it shows in Claude Code's / menu, overriding the default (a workflow step hides).
     menu: dict = field(default_factory=dict)
+    # Workflows that run ONE of their steps (a router, like a build entry point that picks an ending);
+    # every other workflow runs its steps in order.
+    routers: list[str] = field(default_factory=list)
 
 def load_registry(path=None) -> Registry:
     p = writable_config_path() if path is None else pathlib.Path(path)
@@ -35,7 +38,8 @@ def load_registry(path=None) -> Registry:
                     auto_start=d.get("auto_start", []),
                     workflows=d.get("workflows") if d.get("workflows") is not None else {},
                     skills_only_plugins=d.get("skills_only_plugins", []),
-                    hidden=d.get("hidden") or [], menu=d.get("menu") or {})
+                    hidden=d.get("hidden") or [], menu=d.get("menu") or {},
+                    routers=d.get("routers") or [])
 
 def save_registry(reg: Registry) -> None:
     reg.path.parent.mkdir(parents=True, exist_ok=True)
@@ -43,7 +47,8 @@ def save_registry(reg: Registry) -> None:
         {"mcp_servers": reg.mcp_servers, "skill_dirs": reg.skill_dirs,
          "migrations": reg.migrations, "routing": reg.routing,
          "auto_start": reg.auto_start, "workflows": reg.workflows,
-         "skills_only_plugins": reg.skills_only_plugins, "hidden": reg.hidden, "menu": reg.menu},
+         "skills_only_plugins": reg.skills_only_plugins, "hidden": reg.hidden, "menu": reg.menu,
+         "routers": reg.routers},
         indent=2), encoding="utf-8")
 
 # --------------------------------------------------------------------------- #

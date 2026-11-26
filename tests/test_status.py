@@ -67,6 +67,9 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(_run(["menu", "reset", "alpha:alpha"], self.env, self.home)[0], 0)
         self.assertFalse(_by(self.status(), "skill", "alpha")["in_menu"])
         self.assertEqual(_by(items, "skill", "myskill")["children"], ["alpha:alpha"])
+        self.assertEqual(_by(items, "skill", "myskill")["runs"], "all")
+        self.assertEqual(_run(["workflow", "kind", "myskill", "router"], self.env, self.home)[0], 0)
+        self.assertEqual(_by(self.status(), "skill", "myskill")["runs"], "one")
         self.assertEqual(_by(items, "skill", "alpha")["state"], "native")
 
     def test_suggest_finds_a_skill_that_names_others(self):
