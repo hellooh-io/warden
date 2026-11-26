@@ -37,6 +37,13 @@ def build_parser():
     it.add_argument("--print", dest="print_only", action="store_true", help="Print the block and exit.")
     it.add_argument("--yes", action="store_true", help="Do not prompt; use --scope/--file (non-interactive).")
 
+    cl = sub.add_parser("cleanup", help="find stale entries, duplicates, native leftovers and old backups")
+    cl.add_argument("--apply", action="store_true", help="fix the findings, asking once per group")
+    cl.add_argument("--yes", action="store_true", help="with --apply: do not ask (for scripts)")
+    cl.add_argument("--keep", type=int, default=5, help="migrations to keep restorable (default 5)")
+    cl.add_argument("--home", default=None,
+                    help="Operate on this Claude home instead of the real ~/.claude (safe testing).")
+
     wf = sub.add_parser("workflow", help="hide a workflow's steps from search and route")
     wfsub = wf.add_subparsers(dest="workflow_cmd")
     ws = wfsub.add_parser("set", help="set a workflow's child skills (replaces its list)")
@@ -143,6 +150,8 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         print(json.dumps(_listing(reg), indent=2)); return 0
     if cmd == "workflow":
         return _run_workflow(args, reg)
+    if cmd == "cleanup":
+        return _run_cleanup(args, reg, cenv, now)
     if cmd == "migrate":
         targets = {"mcp": "all" if args.all else args.mcp,
                    "plugins": "all" if args.all else args.plugins,
@@ -194,6 +203,27 @@ def _listing(reg) -> dict:
         counts[h.get("plugin")] = counts.get(h.get("plugin"), 0) + 1
     out["managed_hooks"] = counts
     return out
+
+
+def _run_cleanup(args, reg, cenv, now, ask=None) -> int:
+    from . import cleanup as C
+    from .catalog import load_skills
+    ask = ask or _prompt
+    issues = C.find_issues(reg, cenv, load_skills(reg.skill_dirs), R.load_hooks(reg), keep=args.keep)
+    print(C.render(issues))
+    if not (args.apply and issues):
+        return 0
+    run_id, _ = now()
+    for group in C.GROUPS:
+        if not any(i["group"] == group for i in issues):
+            continue
+        if not args.yes:
+            extra = " This deletes files permanently." if group == "backups" else ""
+            if (ask(f"Apply the {group} fixes?{extra} [y/N]: ", "n") or "n").lower() not in ("y", "yes"):
+                print(f"skipped {group}"); continue
+        for line in C.apply_group(group, reg, cenv, issues, f"{run_id}{group[0]}"):
+            print(f"  {line}")
+    return 0
 
 
 def _run_workflow(args, reg) -> int:

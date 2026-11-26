@@ -312,6 +312,11 @@ class ClaudeEnv:
         shutil.move(str(src), str(dest))
         return {"type": "move_personal_skill", "name": name, "from": str(src), "to": str(dest)}
 
+    def move_native_skill_copy(self, name, dest_dir) -> dict:
+        """Move a personal skill that warden also serves out of ~/.claude/skills (cleanup)."""
+        a = self.move_personal_skill(name, dest_dir, None, None)
+        return {**a, "type": "move_native_skill_copy"}
+
     def move_back(self, frm, to) -> None:
         to_p = pathlib.Path(to)
         to_p.parent.mkdir(parents=True, exist_ok=True)

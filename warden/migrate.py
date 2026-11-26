@@ -97,7 +97,7 @@ def _rollback(env: ClaudeEnv, actions: list, best_effort: bool = False) -> None:
                 env.enable_plugin(a["key"], a.get("prev", True))
             elif a["type"] == "remove_mcp_server":
                 env.add_mcp_server_raw(a["name"], a["value"], a["scope"])
-            elif a["type"] == "move_personal_skill":
+            elif a["type"] in ("move_personal_skill", "move_native_skill_copy"):
                 env.move_back(a["to"], a["from"])
         except Exception:
             if not best_effort:
