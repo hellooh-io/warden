@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { Elements, EngineInterface, Register } from 'claude-code'
 
 import type { Warden, WardenItem, WardenOutcome, WardenPlace, WardenStatus, WardenSuggestion } from '../types'
 
@@ -237,17 +237,20 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button, Select, Input, Markdown } = $.ui.resolve(e)
+    const resolved = $.ui.resolve(e)
+    const { Box, Text, Button, Select, Input, Markdown } = resolved
+    const Svg = e.surface !== 'terminal' && 'Svg' in resolved ? (resolved.Svg as SvgEl) : undefined
     return (
       <Box flexDirection="column" gap={1} width={e.props.bodyColumns} paddingX={2} paddingY={1}>
-        {await wardenView($, { Box, Text, Button, Select, Input, Markdown })}
+        {await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg })}
       </Box>
     )
   })
 }
 
 // Native controls only: the desktop app draws Button and Select as its own macOS controls.
-type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button' | 'Select' | 'Input' | 'Markdown'>
+type SvgEl = Elements['desktop']['Svg']
+type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button' | 'Select' | 'Input' | 'Markdown'> & { Svg?: SvgEl }
 
 async function moveFromPane($: EngineInterface, item: WardenItem, to: WardenPlace) {
   await update($, busy, () => `${item.kind}:${item.name}`)
@@ -410,6 +413,119 @@ async function listView($: EngineInterface, els: Els, status: WardenStatus, kind
   return card(els, '', '', items.map(i => itemRow($, els, i, running)))
 }
 
+type GNode = { ref: string; label: string; runs?: 'one' | 'all'; kids: GNode[] }
+/** A laid-out piece of a left-to-right flowchart: size, its main line's height, and how to draw it. */
+type Laid = { w: number; h: number; mid: number; draw: (x: number, y: number) => string }
+
+const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+const BOX_H = 44
+const GAP = 40
+
+/** A labelled box, wrapped onto two lines when long; `pill` for the start and end. */
+function shape(label: string, kind: 'box' | 'pill'): Laid {
+  const words = label.split(/(?<=-)/)
+  const lines = label.length > 16 && words.length > 1 ? [words.slice(0, Math.ceil(words.length / 2)).join(''), words.slice(Math.ceil(words.length / 2)).join('')] : [label]
+  const w = Math.max(kind === 'pill' ? 96 : 118, Math.max(...lines.map(l => l.length)) * 7.4 + 28)
+  return {
+    w,
+    h: BOX_H,
+    mid: BOX_H / 2,
+    draw: (x, y) =>
+      `<rect x="${x}" y="${y}" width="${w}" height="${BOX_H}" rx="${kind === 'pill' ? BOX_H / 2 : 6}" class="${kind}"/>` +
+      lines.map((l, i) => `<text x="${x + w / 2}" y="${y + BOX_H / 2 + (i - (lines.length - 1) / 2) * 14}" class="label">${esc(l)}</text>`).join(''),
+  }
+}
+
+const arrow = (x1: number, y1: number, x2: number, y2: number) => `<path d="M${x1} ${y1} H${x2 - 1}" class="edge" marker-end="url(#arrow)"/>`.replace(`H${x2 - 1}`, y1 === y2 ? `H${x2 - 1}` : `V${y2} H${x2 - 1}`)
+
+/** Pieces side by side on one main line, joined by arrows. */
+function chain(parts: Laid[]): Laid {
+  const mid = Math.max(...parts.map(p => p.mid))
+  const below = Math.max(...parts.map(p => p.h - p.mid))
+  const w = parts.reduce((a, p) => a + p.w, 0) + GAP * (parts.length - 1)
+  return {
+    w,
+    h: mid + below,
+    mid,
+    draw: (x, y) => {
+      let out = ''
+      let at = x
+      parts.forEach((p, i) => {
+        if (i) out += arrow(at - GAP, y + mid, at, y + mid)
+        out += p.draw(at, y + mid - p.mid)
+        at += p.w + GAP
+      })
+      return out
+    },
+  }
+}
+
+/** A decision: a diamond whose branches stack to its right, then meet again on the main line. */
+function fork(branches: Laid[], ask: string): Laid {
+  const D = 70
+  const gapY = 22
+  const lead = 34
+  const tail = 26
+  const stack = branches.reduce((a, b) => a + b.h, 0) + gapY * (branches.length - 1)
+  const bw = Math.max(...branches.map(b => b.w))
+  const h = Math.max(stack, D)
+  const mid = h / 2
+  return {
+    w: D + lead + bw + tail,
+    h,
+    mid,
+    draw: (x, y) => {
+      const cy = y + mid
+      let out = `<path d="M${x + D / 2} ${cy - D / 2} L${x + D} ${cy} L${x + D / 2} ${cy + D / 2} L${x} ${cy} Z" class="decision"/>`
+      out += `<text x="${x + D / 2}" y="${cy}" class="small">${esc(ask)}</text>`
+      const bx = x + D + lead
+      const merge = bx + bw + tail
+      let top = y + (h - stack) / 2
+      branches.forEach((b, i) => {
+        const by = top + b.mid
+        const fromX = by < cy - 1 ? x + D / 2 : by > cy + 1 ? x + D / 2 : x + D
+        const fromY = by < cy - 1 ? cy - D / 2 : by > cy + 1 ? cy + D / 2 : cy
+        out += `<path d="M${fromX} ${fromY} V${by} H${bx - 1}" class="edge" marker-end="url(#arrow)"/>`
+        out += `<text x="${bx - lead / 2 - 4}" y="${by - 7}" class="small">${i + 1}</text>`
+        out += b.draw(bx, top)
+        out += `<path d="M${bx + b.w} ${by} H${merge} V${cy}" class="edge"/>`
+        top += b.h + gapY
+      })
+      return out
+    },
+  }
+}
+
+/** A workflow step: a sequence chains its stages after it; a router forks into them. */
+function flow(n: GNode): Laid {
+  const me = shape(n.label, 'box')
+  if (n.kids.length === 0) return me
+  const kids = n.kids.map(flow)
+  return n.runs === 'one' ? chain([me, fork(kids, 'one of')]) : chain([me, ...kids])
+}
+
+function graphSvg(root: GNode): { source: string; w: number; h: number } {
+  const kids = root.kids.map(flow)
+  const body = root.runs === 'one' ? [fork(kids, 'one of')] : kids
+  const g = chain([shape(root.label, 'pill'), ...body, shape('Done', 'pill')])
+  const w = Math.ceil(g.w + 16)
+  const h = Math.ceil(g.h + 16)
+  const font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif"
+  const style =
+    `.box,.pill,.decision{fill:#F6B5A6;stroke:none}` +
+    `.label{font:500 12px ${font};fill:#2b1712;text-anchor:middle;dominant-baseline:central}` +
+    `.small{font:500 10.5px ${font};fill:#2b1712;text-anchor:middle;dominant-baseline:central}` +
+    `.edge{fill:none;stroke:#8e8e93;stroke-width:1.3}` +
+    `#arrow path{fill:#8e8e93}`
+  const source =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
+    `<style>${style}</style>` +
+    `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>` +
+    g.draw(8, 8) +
+    `</svg>`
+  return { source, w, h }
+}
+
 /**
  * A workflow as Mermaid: the workflow a stadium, a step that runs ONE of its steps a decision `{}`, any
  * other workflow a box; each edge numbered with its step's order. What `fromMermaid` reads back.
@@ -531,7 +647,7 @@ const refOf = (i: WardenItem) => i.ref ?? i.name
  * another (drawn deeper). Make workflow picks the skill to turn into one; Edit shows Add / Remove.
  */
 async function workflowsView($: EngineInterface, els: Els, status: WardenStatus) {
-  const { Box, Text, Button, Input, Markdown } = els
+  const { Box, Text, Button, Input, Markdown, Svg } = els
   const running = await read($, busy)
   const edit = await read($, editing)
   const isMaking = await read($, making)
@@ -626,6 +742,12 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
       ) : (
         tops.map(w => {
           const edit = <Button key={`edit-${refOf(w)}`} label="Edit" onPress={() => update($, editing, () => refOf(w))} />
+          const toNode = (i: WardenItem, path: Set<string>): GNode => {
+            const ref = refOf(i)
+            const next = new Set(path).add(ref)
+            const kids = path.has(ref) ? [] : (i.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
+            return { ref, label: titleOf(i).name, runs: i.runs, kids: kids.map(k => toNode(k, next)) }
+          }
           return card(els, `wf-${refOf(w)}`, '', [
             <Box key="head" flexDirection="row" alignItems="center" gap={2}>
               <Box flexDirection="column" flexGrow={1} flexShrink={1}>
@@ -636,7 +758,11 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
               </Box>
               {edit}
             </Box>,
-            <Markdown key={`graph-${refOf(w)}`} text={'```mermaid\n' + toMermaid(w, byRef) + '\n```'} />,
+            Svg ? (
+              <Svg key={`graph-${refOf(w)}`} source={graphSvg(toNode(w, new Set())).source} alt={`${titleOf(w).name} workflow`} />
+            ) : (
+              <Markdown key={`graph-${refOf(w)}`} text={'```mermaid\n' + toMermaid(w, byRef) + '\n```'} />
+            ),
           ])
         })
       )}
