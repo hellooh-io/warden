@@ -4,6 +4,7 @@ Pure stdlib module (no ``mcp`` import) mirroring ``registry``/``migrate``: the
 server and CLI are thin wrappers over this. The ``routing`` block lives in the
 JSON registry next to ``mcp_servers`` / ``skill_dirs`` / ``migrations``.
 """
+import contextlib
 import math
 import pathlib
 import sys
@@ -37,6 +38,9 @@ def load_routing(reg) -> dict:
     (consistent with ``config.load_config`` rejecting a non-object config).
     """
     raw = getattr(reg, "routing", None) or {}
+    if "semantic" in raw:
+        raise ValueError(f"routing.semantic in {reg.path} was renamed to routing.engine; "
+                         "run `warden engine use <name>`")
     return _validate_routing(raw)
 
 
@@ -131,16 +135,20 @@ def _validate_engine(block) -> dict:
     if not isinstance(out["top_k"], int) or isinstance(out["top_k"], bool) or not 1 <= out["top_k"] <= 20:
         raise ValueError("routing.engine.top_k must be an integer from 1 to 20")
     options = {k: v for k, v in block.items() if k not in out}
+    # Engine code (a custom module:attr) runs here, so stdout (the stdio transport) goes to stderr.
+    # An engine that will not load or has a broken validate keeps its options as given:
+    # route() then falls back to fuzzy and says why. Only a ValueError is a config error.
     try:
-        engine = engines.get_engine(name)
-    except Exception:
-        engine = None  # a module:attr that will not import: route() falls back and says why
-    if engine is not None:
-        try:
-            options = engine.validate(dict(options))
-        except Exception as exc:
-            raise ValueError(f"routing.engine ({name}): {exc}") from None
-    return {**out, **options}
+        with contextlib.redirect_stdout(sys.stderr):
+            engine = engines.get_engine(name)
+            checked = engine.validate(dict(options))
+        if not isinstance(checked, dict):
+            raise TypeError("validate() did not return a dict")
+        return {**out, **checked}
+    except ValueError as exc:
+        raise ValueError(f"routing.engine ({name}): {exc}") from None
+    except (Exception, SystemExit):
+        return {**out, **options}
 
 
 def _validate_rule(rule, idx) -> dict:
@@ -340,30 +348,34 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
     ``warn_key`` drops exception text so the warn-once set stays bounded."""
     name = block.get("name")
     try:
-        engine = engines.get_engine(name)
         options = {k: v for k, v in block.items() if k != "name" and k not in ENGINE_DEFAULTS}
-        ok, why = engine.available(options)
-        if not ok:
-            return None, why, (name, why)
-
-        ranked = engine.rank(task, [e for e in catalog if not _matches(excluded, e)], options)
+        with contextlib.redirect_stdout(sys.stderr):  # engine code must never write to the stdio transport
+            engine = engines.get_engine(name)
+            options = engine.validate(dict(options))
+            if not isinstance(options, dict):
+                raise TypeError("validate() did not return a dict")
+            ok, why = engine.available(options)
+            if not ok:
+                return None, why, (name, why)
+            ranked = engine.rank(task, [e for e in catalog if not _matches(excluded, e)], options)
         abstain = getattr(ranked, "abstain", None)
         decided = getattr(ranked, "decided", False)  # the engine's order is its decision (laya)
         delegate = getattr(ranked, "delegate", None)  # the calling agent picks (delegate)
         if not all(math.isfinite(raw) for raw, _ in ranked):
             raise ValueError("engine returned a non-finite score")
         top_k = None if delegate else block.get("top_k", ENGINE_DEFAULTS["top_k"])  # delegate caps itself
-        top = (list(ranked) if decided else sorted(ranked, key=lambda p: p[0], reverse=True))[:top_k]
-        notes = getattr(ranked, "reasons", None)
-        if notes is not None and decided:
-            notes = notes[:len(top)]
-        else:
-            notes = None  # reasons stay aligned only when the engine's order is kept
+        notes = list(getattr(ranked, "reasons", None) or []) if decided else []  # aligned only in the engine's order
+        rows, seen = [], set()
+        for (raw, entry), note in zip(ranked, notes + [None] * (len(ranked) - len(notes))):
+            if engines.label(entry) not in seen:  # an engine may list an entry twice; keep its first
+                seen.add(engines.label(entry))
+                rows.append((raw, entry, note))
+        top = (rows if decided else sorted(rows, key=lambda r: r[0], reverse=True))[:top_k]
 
         candidates = []
-        for i, (raw, entry) in enumerate(top):
+        for raw, entry, note in top:
             cand = {"type": entry.get("type"), "name": entry.get("name", ""), "score": round(raw, 4),
-                    "reasons": [notes[i] if notes else f"{name} {raw:.2f}"]}
+                    "reasons": [note or f"{name} {raw:.2f}"]}
             if entry.get("server") is not None:
                 cand["server"] = entry.get("server")
             if delegate:  # the subagent picks from these, so it needs what each one does
@@ -378,7 +390,7 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
         # raw top is itself listed, and then the earliest listed entry in the window wins.
         winner = 0
         tw = block.get("tie_window", ENGINE_DEFAULTS["tie_window"])
-        window = [i for i, (raw, _) in enumerate(top) if round(top[0][0] - raw, 9) <= tw]
+        window = [i for i, (raw, *_) in enumerate(top) if round(top[0][0] - raw, 9) <= tw]
 
         def _pindex(i):
             index = _priority_index(top[i][1], priority_order)
@@ -411,7 +423,7 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
         if delegate and candidates:  # nothing to hand over otherwise
             out["delegate"] = delegate
         return out, None, None
-    except Exception as exc:  # an engine must never break route()
+    except (Exception, SystemExit) as exc:  # an engine must never break route(); KeyboardInterrupt still stops
         return None, f"{type(exc).__name__}: {exc}", (name, type(exc).__name__)
 
 

@@ -403,6 +403,49 @@ class EngineCliTests(unittest.TestCase):
         self.assertIn("fuzzy (active): available\n    Word overlap", out)
         self.assertIn("model2vec: unavailable: no weights here\n    a test engine", out)
 
+    def test_stored_semantic_block_exits_2_then_engine_use_recovers(self):
+        cfg = pathlib.Path(self.tmp_env["WARDEN_CONFIG"])
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"routing": {"mode": "ask", "semantic": {"enabled": True}}}))
+        for argv in (["routing", "show"], ["engine", "list"], ["engine", "eval"]):
+            with self.subTest(argv=argv):
+                rc, out, err = self._run(argv)
+                self.assertEqual((rc, out), (2, ""))
+                self.assertIn(f"routing.semantic in {cfg} was renamed to routing.engine; "
+                              "run `warden engine use <name>`", err)
+                self.assertNotIn("Traceback", err)
+        rc, _, _ = self._run(["engine", "use", "model2vec"])
+        self.assertEqual(rc, 0)
+        stored = json.loads(cfg.read_text())["routing"]
+        self.assertNotIn("semantic", stored)
+        self.assertEqual((stored["mode"], stored["engine"]["name"]), ("ask", "model2vec"))
+        self.assertEqual(self._run(["routing", "show"])[0], 0)
+
+    def test_engine_list_never_loads_a_model(self):
+        loads = mock.Mock(side_effect=AssertionError("engine list loaded a model"))
+        with mock.patch.object(model2vec, "available", loads), mock.patch.object(laya, "laya_available", loads), \
+                mock.patch.object(model2vec, "installed", return_value=(True, "installed, weights present")), \
+                mock.patch.object(laya, "laya_installed", return_value=(False, "laya not installed (x)")):
+            rc, out, _ = self._run(["engine", "list"])
+        self.assertEqual(rc, 0)
+        self.assertIn("model2vec: installed, weights present\n", out)
+        self.assertIn("laya: unavailable: laya not installed (x)\n", out)
+        self.assertIn("delegate: available\n", out)
+        loads.assert_not_called()
+
+    def test_engine_use_delegate_rejects_top_k(self):
+        rc, _, err = self._run(["engine", "use", "delegate", "--top-k", "3"])
+        self.assertEqual(rc, 2)
+        self.assertIn("max_candidates", err)
+        rc, out, _ = self._run(["engine", "use", "delegate", "--option", "max_candidates=8"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out.split("engine: ", 1)[1])["max_candidates"], 8)
+
+    def test_eval_delegate_says_it_needs_an_agent(self):
+        rc, _, err = self._run(["engine", "eval", "--engine", "delegate"])
+        self.assertEqual(rc, 2)
+        self.assertIn("subagent", err)
+
     def test_removed_semantic_commands_are_gone(self):
         for argv in (["semantic", "eval"], ["routing", "semantic", "on"]):
             with self.subTest(argv=argv), self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):

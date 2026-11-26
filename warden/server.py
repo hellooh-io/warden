@@ -188,6 +188,12 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         # Merge the provided keys onto the current block so partial updates work;
         # save_routing validates + persists. No catalog rebuild: routing config
         # does not change the tool/skill catalog itself.
+        eng = params.get("engine")
+        if isinstance(eng, dict) and ":" in str(eng.get("name", "")):
+            raise ValueError("admin set_routing takes only built-in engine names: a module:attr engine "
+                             "runs code from config, so set it with `warden engine use` or the config file")
+        if "engine" in params:
+            reg.routing.pop("semantic", None)  # the rename's fix: writing an engine drops the old block
         block = _routing.load_routing(reg)
         for key in ("mode", "priority_order", "exclude", "rules", "descriptions"):
             if key in params:

@@ -7,7 +7,7 @@ and a `delegate` instruction.
 """
 from typing import Any
 
-from . import Decision
+from . import Decision, label, union
 from . import model2vec
 
 DEFAULT_MAX = 20
@@ -36,10 +36,10 @@ class Delegate:
 
     def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         cap = options.get("max_candidates", DEFAULT_MAX)
-        ranked = model2vec.union(task, entries, cap, cap)
+        ranked = union(task, entries, cap, cap)
         ranked_by = "fuzzy+model2vec" if model2vec.available()[0] else "fuzzy"
-        seen = {model2vec._label(e) for e in ranked}
-        rest = [e for e in entries if model2vec._label(e) not in seen][:cap - len(ranked)]
+        seen = {label(e) for e in ranked}
+        rest = [e for e in entries if label(e) not in seen][:cap - len(ranked)]
         merged = ranked + rest
         # Rank-based score (1.0 for the first, down to 1/n): the subagent decides, not this number.
         scores = [round(1 - i / len(merged), 4) for i in range(len(merged))]

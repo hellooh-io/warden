@@ -33,6 +33,12 @@ points in mind:
 - warden runs each downstream MCP server with the command, the arguments,
   and the environment that you register. Register only a server that you trust.
   Use the same care as when you configure the server in Claude.
+- A `routing.engine` name of the form `module:attr` makes warden import that
+  Python module and run its code, in the warden process, whenever it routes. It
+  is code from configuration: point it only at a module that you trust. The MCP
+  `admin` tool's `set_routing` accepts only built-in engine names, so an agent
+  cannot set one; set a custom engine with `warden engine use` or by editing the
+  config file.
 
 We welcome a report about these functions if you find a way to abuse them beyond
 their intended use.

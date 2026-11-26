@@ -191,6 +191,16 @@ class LayaEngineTests(unittest.TestCase):
         self.assertEqual(laya._first_sentence("Dig holes. Then more."), "Dig holes.")
         self.assertEqual(laya._first_sentence(None), "")
 
+    def test_installed_checks_snapshots_without_loading(self):
+        with mock.patch("importlib.util.find_spec", return_value=object()), \
+                mock.patch.object(laya, "_laya_paths", return_value=("e", "r")) as paths, \
+                mock.patch.object(laya, "_laya_agent", side_effect=AssertionError("loaded")):
+            self.assertEqual(laya.laya_installed(), (True, "installed, weights present"))
+            paths.side_effect = FileNotFoundError("missing")
+            ok, why = laya.laya_installed()
+        self.assertFalse(ok)
+        self.assertIn("warden engine download laya", why)
+
     def test_unavailable_when_laya_missing(self):
         with mock.patch.dict(sys.modules, {"laya": None}):
             ok, why = laya.laya_available()

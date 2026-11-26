@@ -117,6 +117,22 @@ class SemanticTests(unittest.TestCase):
         self.assertIn("warden engine download model2vec", why)
 
     @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
+    def test_installed_checks_files_without_loading(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp), \
+                mock.patch.object(model2vec, "_model2vec_embedder", side_effect=AssertionError("loaded")):
+            ok, why = model2vec.installed()
+            self.assertFalse(ok)
+            self.assertIn("not downloaded", why)
+            snap = pathlib.Path(tmp, "models--minishlab--potion-base-32M", "snapshots", model2vec.DEFAULT_REVISION)
+            snap.mkdir(parents=True)
+            pathlib.Path(tmp, "models--minishlab--potion-base-32M", "refs").mkdir()
+            pathlib.Path(tmp, "models--minishlab--potion-base-32M", "refs", "main").write_text(model2vec.DEFAULT_REVISION)
+            for f in model2vec._REQUIRED_FILES:
+                (snap / f).write_text("{}")
+            self.assertEqual(model2vec.installed(), (True, "installed, weights present"))
+
+    @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
     def test_available_reports_incomplete_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp):

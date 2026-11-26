@@ -1,7 +1,8 @@
 """The fuzzy engine: warden's word-overlap scorer (search.score), the default.
 
-route() runs fuzzy through its own lexical path (priority and rule boosts add to the
-text score), so this rank() is the plain score, for eval and for other engines.
+route() never calls this rank(): it runs fuzzy through its own lexical path, where
+priority and rule boosts add to the text score. rank() is the plain score, for code
+that calls engines directly.
 """
 from typing import Any
 

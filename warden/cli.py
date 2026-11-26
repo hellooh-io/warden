@@ -1,4 +1,4 @@
-import argparse, json, sys
+import argparse, contextlib, json, sys
 from . import registry as R
 from .claude_env import ClaudeEnv
 from .config import writable_config_path
@@ -141,12 +141,13 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     if cmd == "restore":
         ok = M.restore(cenv, reg, args.id)
         print("restored" if ok else f"no migration with id {args.id}"); return 0
-    if cmd == "routing":
-        return _run_routing(args, reg)
+    if cmd in ("routing", "engine"):
+        try:
+            return _run_routing(args, reg) if cmd == "routing" else _run_engine(args, reg)
+        except ValueError as exc:  # a stored routing block that does not validate
+            print(f"warden: {exc}", file=sys.stderr); return 2
     if cmd == "auto-start":
         return _run_auto_start(args, reg)
-    if cmd == "engine":
-        return _run_engine(args, reg)
     return 2
 
 def _dedupe(seq):
@@ -267,19 +268,25 @@ def _load(name):
     """``(engine, why)``; engine is None when it will not load."""
     from .engines import get_engine
     try:
-        return get_engine(name), ""
-    except Exception as exc:
+        with contextlib.redirect_stdout(sys.stderr):  # a custom engine may print at import
+            return get_engine(name), ""
+    except (Exception, SystemExit) as exc:
         return None, f"{type(exc).__name__}: {exc}"
 
 
-def _probe(name, options):
-    """``(engine, ok, why)``; engine is None when it will not load."""
+def _probe(name, options, cheap=False):
+    """``(engine, ok, why)``; engine is None when it will not load.
+
+    ``cheap``: use the engine's ``installed()`` (no model load) when it has one.
+    """
     engine, why = _load(name)
     if engine is None:
         return None, False, why
     try:
-        ok, why = engine.available(options)
-    except Exception as exc:  # available() must not raise; a custom one might
+        check = getattr(engine, "installed", None) if cheap else None
+        with contextlib.redirect_stdout(sys.stderr):
+            ok, why = (check or engine.available)(options)
+    except (Exception, SystemExit) as exc:  # available() must not raise; a custom one might
         ok, why = False, f"{type(exc).__name__}: {exc}"
     return engine, ok, why
 
@@ -290,18 +297,23 @@ def _run_engine(args, reg) -> int:
     if sub is None:
         print("usage: warden engine {list,use,download,eval}", file=sys.stderr)
         return 2
+    if sub == "use":
+        reg.routing.pop("semantic", None)  # the fix the rename error names: drop the old block, then write
     block = load_routing(reg)
     configured = block.get("engine")
     if sub == "list":
         active = configured["name"] if configured else "fuzzy"
         for name in _engine_names(configured):
-            engine, ok, why = _probe(name, _engine_options(configured, name))
+            engine, ok, why = _probe(name, _engine_options(configured, name), cheap=True)
             mark = " (active)" if name == active else ""
-            print(f"{name}{mark}: {'available' if ok else 'unavailable: ' + why}")
+            print(f"{name}{mark}: {(why if why != 'ok' else 'available') if ok else 'unavailable: ' + why}")
             if engine is not None:
                 print(f"    {getattr(engine, 'summary', '')}")
         return 0
     if sub == "use":
+        if args.name == "delegate" and args.top_k is not None:
+            print("engine use: delegate ignores --top-k; use --option max_candidates=<n> (1 to 100)",
+                  file=sys.stderr); return 2
         eng = dict(configured) if configured and configured["name"] == args.name else {}
         eng["name"] = args.name
         for key, value in (("tie_window", args.tie_window), ("top_k", args.top_k)):
@@ -332,8 +344,9 @@ def _run_engine(args, reg) -> int:
         if not hasattr(engine, "download"):
             print(f"engine {args.name!r} has nothing to download", file=sys.stderr); return 2
         try:
-            path = engine.download({})
-        except Exception as exc:
+            with contextlib.redirect_stdout(sys.stderr):
+                path = engine.download({})
+        except (Exception, SystemExit) as exc:
             print(f"download failed: {type(exc).__name__}: {exc}", file=sys.stderr); return 1
         print(path, file=sys.stderr); return 0
     if sub == "eval":
@@ -352,6 +365,10 @@ def _run_eval(args, configured) -> int:
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
 
+    if args.engine == "delegate":
+        print("engine 'delegate' cannot be evaluated: its pick is made by your agent's subagent, "
+              "not by warden", file=sys.stderr)
+        return 2
     ranked, agent_only = [], []  # engines that pick a tool here, beside fuzzy; engines that hand the pick over
     for name in [args.engine] if args.engine else _engine_names(configured):
         if name == "fuzzy":

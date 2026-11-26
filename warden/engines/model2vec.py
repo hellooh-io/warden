@@ -8,11 +8,12 @@ import contextlib
 import hashlib
 import json
 import math
+import os
 import sys
 from typing import Any, Callable, Optional
 
 from . import Decision, check_pin
-from ..search import _blob, search_catalog
+from ..search import _blob
 
 DEFAULT_MODEL = "minishlab/potion-base-32M"
 DEFAULT_REVISION = "1e5a03f8eeb2c98b928fbbd846f22f816360919f"
@@ -23,7 +24,7 @@ _MODEL_FILES = [
     "0_StaticEmbedding/model.safetensors", "0_StaticEmbedding/tokenizer.json", "config.json",
     "config_sentence_transformers.json", "model.safetensors", "tokenizer.json", "README.md",
 ]
-
+_REQUIRED_FILES = ["config.json", "model.safetensors", "tokenizer.json"]  # what StaticModel loads
 
 Embedder = Callable[[list[str]], list[list[float]]]
 
@@ -119,26 +120,20 @@ def download(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION, files
     return _snapshot(model, revision, local_files_only=False, files=files)
 
 
-def _label(entry: dict[str, Any]) -> str:
-    server = entry.get("server")
-    return f"{server}/{entry['name']}" if server is not None else entry["name"]
-
-
-def union(task: str, entries: list[dict[str, Any]], pool: int, cap: int) -> list[dict[str, Any]]:
-    """Lexical top `pool` interleaved with model2vec top `pool` (when available), deduped, capped at `cap`."""
-    lexical = search_catalog(entries, task, limit=pool)
-    dense: list[dict[str, Any]] = []
+def installed(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
+    """Like available(), but only checks the package and the snapshot files: no model load."""
+    import importlib.util
+    if importlib.util.find_spec("model2vec") is None:
+        return False, "model2vec not installed (pip install 'warden[semantic]')"
     try:
-        if available()[0]:  # model2vec's own pinned defaults, never the caller's model/revision
-            dense = [e for _, e in rank(task, entries)[:pool]]
-    except Exception:
-        dense = []  # lexical alone still gives a list
-    out: dict[str, dict[str, Any]] = {}
-    for pair in zip(lexical + [None] * pool, dense + [None] * pool):
-        for e in pair:
-            if e is not None:
-                out.setdefault(_label(e), e)
-    return list(out.values())[:cap]
+        path = _snapshot(model, revision, local_files_only=True)
+        missing = [f for f in _REQUIRED_FILES if not os.path.isfile(os.path.join(path, f))]
+        if missing:
+            raise FileNotFoundError(f"missing: {', '.join(missing)}")
+    except Exception as exc:
+        return False, (f"weights for {model}@{revision[:8]} not downloaded or incomplete "
+                       f"(run: warden engine download model2vec): {type(exc).__name__}")
+    return True, "installed, weights present"
 
 
 class Model2Vec:
@@ -150,6 +145,9 @@ class Model2Vec:
 
     def available(self, options: dict[str, Any]) -> tuple[bool, str]:
         return available(**options)
+
+    def installed(self, options: dict[str, Any]) -> tuple[bool, str]:
+        return installed(**options)
 
     def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         return Decision(rank(task, entries, **options))

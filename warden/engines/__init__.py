@@ -6,7 +6,9 @@ An engine is any object with:
 - ``validate(options) -> options`` for its own config keys (unknown keys raise ValueError),
 - ``available(options) -> (ok, why)``, offline and never raising,
 - ``rank(task, entries, options) -> Decision``,
-- optionally ``download(options) -> path`` when it has weights to fetch.
+- optionally ``download(options) -> path`` when it has weights to fetch,
+- optionally ``installed(options) -> (ok, why)``: a cheap check (no model load) that
+  ``warden engine list`` uses in place of ``available``.
 
 ``options`` is the ``routing.engine`` block without ``name``, ``tie_window`` and
 ``top_k``, which routing owns. Engines only rank: exclude, descriptions,
@@ -72,6 +74,32 @@ def get_engine(name: str) -> Engine:
         module, _, attr = BUILTINS.get(name, name).partition(":")
         _loaded[name] = getattr(importlib.import_module(module), attr)()
     return _loaded[name]
+
+
+def label(entry: dict[str, Any]) -> str:
+    """``server/name`` for a tool, the bare name for a Skill: one key per catalog entry."""
+    server = entry.get("server")
+    return f"{server}/{entry['name']}" if server is not None else entry["name"]
+
+
+def union(task: str, entries: list[dict[str, Any]], pool: int, cap: int) -> list[dict[str, Any]]:
+    """Fuzzy top `pool` interleaved with model2vec top `pool` (when available), deduped, capped at `cap`."""
+    from ..search import search_catalog
+    from . import model2vec
+
+    lexical = search_catalog(entries, task, limit=pool)
+    dense: list[dict[str, Any]] = []
+    try:
+        if model2vec.available()[0]:  # model2vec's own pinned defaults, never the caller's model/revision
+            dense = [e for _, e in model2vec.rank(task, entries)[:pool]]
+    except Exception:
+        dense = []  # fuzzy alone still gives a list
+    out: dict[str, dict[str, Any]] = {}
+    for pair in zip(lexical + [None] * pool, dense + [None] * pool):
+        for e in pair:
+            if e is not None:
+                out.setdefault(label(e), e)
+    return list(out.values())[:cap]
 
 
 def check_no_options(options: dict[str, Any]) -> dict[str, Any]:

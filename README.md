@@ -168,7 +168,7 @@ subcommand is `serve`.
 | `warden routing exclude <name...>` | Adds names to `exclude`. |
 | `warden routing describe <name> <text>` / `warden routing describe <name> --clear` | Sets or removes a routing-only description override. |
 | `warden routing add-rule --ext <e...> \| --glob <g> [--prefer <n...>] [--exclude <n...>]` | Adds a per-file routing rule. |
-| `warden engine list` | Prints each decision engine, whether it can run here (and why not), and why you would select it. Refer to [Choosing a decision engine](#choosing-a-decision-engine). |
+| `warden engine list` | Prints each decision engine, whether it can run here (and why not), and why you would select it. It checks the package and the weight files without loading a model. Refer to [Choosing a decision engine](#choosing-a-decision-engine). |
 | `warden engine use <name> [--tie-window <f>] [--top-k <n>] [--option <key>=<value> ...]` | Writes `routing.engine`. `<name>` is a built-in engine or `module:attr`. The same engine's stored settings are kept; another engine replaces them. |
 | `warden engine download [<name>]` | Fetches an engine's pinned weights (default `model2vec`). It prints the path to stderr. |
 | `warden engine eval [--engine <name>]` | Runs the route eval set through `fuzzy` and each available engine, a configured `module:attr` engine included. It needs a source checkout. It exits 1 when model2vec misses a shovel case (the others are report-only), and 2 when it cannot run (no engine beside fuzzy available, an unknown or unavailable engine, or not a source checkout). |
@@ -202,7 +202,9 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
   descriptions?, engine?}`. It changes the routing configuration. Each given
   key replaces the stored one, except `engine`, which merges onto the stored
   block when it names the same engine (or none); a `null` value inside `engine`
-  clears that key, and `engine: null` goes back to `fuzzy`. Pass
+  clears that key, and `engine: null` goes back to `fuzzy`. Only built-in
+  engine names are accepted here: a `module:attr` engine runs code from
+  config, so set it with `warden engine use` or the config file. Pass
   `descriptions: {}` to remove every override. Refer to [Routing](#routing).
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
@@ -443,8 +445,12 @@ the other engines, each candidate's `score` is the engine's raw score, rounded
 to 4 places, and its `reasons` start with the configured engine name and the
 score, for example `model2vec 0.71`, `laya 0.79` or `my_engine:WordMatch 1.00`.
 
-A stored `routing.semantic` block from before engines existed is an error:
-`routing.semantic was renamed to routing.engine; run warden engine use <name>`.
+A stored `routing.semantic` block from before engines existed is an error that
+names the config file: `routing.semantic in <path> was renamed to
+routing.engine; run warden engine use <name>`. `route` and the `routing` and
+`engine` commands refuse to run until you fix it; `warden engine use <name>` (or
+`admin` `set_routing` with an `engine` key) drops the old block and writes the
+new one.
 
 **Tie-break.** Configuration decides only near-ties: candidates within
 `tie_window` of the top raw score. A context-matched rule `prefer` wins anywhere
@@ -495,8 +501,16 @@ tie-break), `delegate` (an instruction for the agent) and `reasons` (one
 reason per pair, in place of the default `<engine> <score>`). An engine with
 weights can add `download(options)`, which `warden engine download` calls.
 `options` holds every `routing.engine` key except `name`, `tie_window` and
-`top_k`. Import optional dependencies inside the methods, and never write to
-stdout: it is the MCP transport.
+`top_k`. Add an optional `installed(options)` that returns `(ok, why)` without
+loading a model, and `warden engine list` uses it in place of `available`.
+Import optional dependencies inside the methods. warden sends anything your
+engine prints to stderr, because stdout is the MCP transport. If your engine
+fails to import, its `validate` breaks, or it raises (`SystemExit` included),
+`route` falls back to `fuzzy` and says why.
+
+A `module:attr` engine is code that warden imports and runs from your
+configuration. Use only a module you trust. The `admin` MCP tool cannot set
+one (see [SECURITY.md](SECURITY.md)).
 
 This one counts the task's words that appear in each description:
 
@@ -535,7 +549,8 @@ warden engine use my_engine:WordMatch
 "engine": {"name": "my_engine:WordMatch"}
 ```
 
-`warden engine list` and `warden engine eval` then include it.
+`warden engine list` and `warden engine eval` then include it. An engine that
+lists the same entry twice keeps only the first.
 
 ## Always-on Skills (auto_start)
 

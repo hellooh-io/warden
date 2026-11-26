@@ -10,9 +10,9 @@ import re
 import sys
 from typing import Any
 
-from . import Decision, check_pin
-from . import model2vec
-from .model2vec import _label, _snapshot, download
+from . import Decision, check_pin, union
+from . import label as _label
+from .model2vec import _snapshot, download
 
 # laya's vega engine (laya.Agent() since 0.5.0): the vega-U engine files vegaml.hub fetches,
 # read through the frozen Qwen3.5-0.8B reader. Both pinned; laya ships no pin for either.
@@ -36,7 +36,7 @@ def _first_sentence(text: str) -> str:
 
 def laya_candidates(task: str, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Lexical top 5 interleaved with model2vec top 5 (when available), deduped, capped at 8."""
-    return model2vec.union(task, entries, LAYA_POOL, LAYA_CAP)
+    return union(task, entries, LAYA_POOL, LAYA_CAP)
 
 
 def laya_prompt(task: str, candidates: list[dict[str, Any]]) -> tuple[str, dict[str, Any]]:
@@ -139,6 +139,20 @@ def laya_available(model: str = LAYA_MODEL, revision: str = LAYA_REVISION) -> tu
     return True, "ok"
 
 
+def laya_installed(model: str = LAYA_MODEL, revision: str = LAYA_REVISION) -> tuple[bool, str]:
+    """Like laya_available(), but only checks the package and the snapshot files: no model load."""
+    import importlib.util
+    if importlib.util.find_spec("laya") is None:
+        return False, "laya not installed (pip install 'warden[laya]')"
+    try:
+        _laya_paths(model, revision)
+    except Exception as exc:
+        return False, (f"weights for {model}@{revision[:8]} + {READER_MODEL}@{READER_REVISION[:8]} "
+                       f"not downloaded or incomplete (run: warden engine download laya): "
+                       f"{type(exc).__name__}")
+    return True, "installed, weights present"
+
+
 def laya_download() -> str:
     """Fetch the pinned engine and reader, then link the reader where vega looks for it."""
     engine = download(LAYA_MODEL, LAYA_REVISION, _LAYA_FILES)
@@ -156,6 +170,9 @@ class Laya:
 
     def available(self, options: dict[str, Any]) -> tuple[bool, str]:
         return laya_available(**options)
+
+    def installed(self, options: dict[str, Any]) -> tuple[bool, str]:
+        return laya_installed(**options)
 
     def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         return laya_rank(task, entries, **options)
