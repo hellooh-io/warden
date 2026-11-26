@@ -82,11 +82,17 @@ export function planMove(item: WardenItem, to: WardenPlace, owner?: WardenItem):
 
 // One cache for every plugin's $.warden, so a move from a host tab shows in warden's pane too.
 let cache: WardenStatus | null = null
+let inflight: Promise<WardenStatus> | null = null
 let suggested: WardenSuggestion[] | null = null
 
 function makeWarden(run: Run): Warden {
   const status: Warden['status'] = async ({ refresh }) => {
     if (cache && !refresh) return cache
+    // Many callers at once (the / menu asks per command) share one run.
+    if (!inflight || refresh) inflight = load().finally(() => (inflight = null))
+    return inflight
+  }
+  const load = async (): Promise<WardenStatus> => {
     const r = await run(['status'])
     try {
       cache = r.ok ? (JSON.parse(r.out) as WardenStatus) : { registry: '', items: [], error: r.out.trim() || 'warden status failed' }
@@ -104,7 +110,9 @@ function makeWarden(run: Run): Warden {
         return { ok: false, message: r.out.trim().split('\n').pop() || `warden ${step[0]} failed` }
       }
     }
+    // Reload now, so hooks that read the cache (the / menu) see the change before the next redraw.
     cache = null
+    await status({ refresh: true }).catch(() => undefined)
     return { ok: true, message: done }
   }
   return {
@@ -192,14 +200,16 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'warden', description: 'Choose where each plugin, skill and MCP server is exposed' })
+    // Load the listing once, then have the / menu ask again, so hidden steps leave it at once.
+    void $.warden.status({}).then(() => $.ui.invalidate('command.describe')).catch(() => undefined)
     return next(e)
   })
 
   // A workflow's steps stay out of the / menu; typed in full or loaded by the workflow, they still run.
   on('command.describe', async ($, e, next) => {
     const r = await next(e)
-    const status = await $.warden.status({}).catch(() => null)
-    const hidden = (status?.items ?? []).some(i => i.kind === 'skill' && i.in_menu === false && (i.ref ?? i.name) === e.command)
+    // The cached listing only: a run per command would outlast the hook's budget and hide nothing.
+    const hidden = (cache?.items ?? []).some(i => i.kind === 'skill' && i.in_menu === false && (i.ref ?? i.name) === e.command)
     return hidden ? { ...r, isHidden: true } : r
   })
 
