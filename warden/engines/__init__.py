@@ -6,7 +6,9 @@ An engine is any object with:
 - ``validate(options) -> options`` for its own config keys (unknown keys raise ValueError),
 - ``available(options) -> (ok, why)``: offline, cheap (no model load), never raising,
 - ``rank(task, entries, options) -> Decision``,
-- optionally ``download(options) -> path`` when it has weights to fetch.
+- optionally ``download(options) -> path`` when it has weights to fetch,
+- optionally ``close()``: free what the engine holds (a loaded model); route() calls it
+  once when it switches to another engine.
 
 ``options`` is the ``routing.engine`` block without ``name``, ``tie_window`` and ``top_k``,
 which routing reads itself. Engines only rank: exclude, descriptions, priority_order,
@@ -20,7 +22,9 @@ engine code through ``safe``: it is code from config, and stdout is the MCP tran
 """
 import contextlib
 import importlib
+import os
 import sys
+import threading
 from typing import Any, Callable, Optional
 
 BUILTINS = {
@@ -32,6 +36,9 @@ BUILTINS = {
 ROUTING_KEYS = ("name", "tie_window", "top_k")  # read by routing, never passed to an engine
 
 _loaded: dict[str, Any] = {}  # name -> engine instance, made once per process
+_sources: dict[str, tuple[Any, Optional[int]]] = {}  # module:attr name -> (module, source mtime) for reload
+_active: list[Optional[str]] = [None]  # the engine name route() last used
+_active_lock = threading.Lock()
 
 
 class Decision(list):
@@ -59,14 +66,50 @@ def is_known(name: str) -> bool:
     return name in BUILTINS or ":" in name
 
 
+def _mtime(module: Any) -> Optional[int]:
+    path = getattr(module, "__file__", None)
+    try:
+        return os.stat(path).st_mtime_ns if path else None
+    except OSError:
+        return None
+
+
 def get_engine(name: str) -> Any:
-    """The engine for a built-in name or a ``module:attr`` path. Raises on an unknown name or a failed import."""
+    """The engine for a built-in name or a ``module:attr`` path. Raises on an unknown name or a failed import.
+
+    A ``module:attr`` engine is rebuilt from a reloaded module when its source file changes;
+    built-ins never reload.
+    """
+    module = None
+    if name in _sources:
+        module, stamp = _sources[name]
+        if sys.modules.get(module.__name__) is not module:  # unloaded since: import afresh
+            del _sources[name]
+            _loaded.pop(name, None)
+            module = None
+        elif _mtime(module) != stamp:
+            old = _loaded.pop(name, None)
+            if hasattr(old, "close"):
+                safe(old.close)
+            module = importlib.reload(module)
     if name not in _loaded:
         if not is_known(name):
             raise ValueError(f"unknown engine {name!r}: use {', '.join(BUILTINS)} or module:attr")
-        module, _, attr = BUILTINS.get(name, name).partition(":")
-        _loaded[name] = getattr(importlib.import_module(module), attr)()
+        path, _, attr = BUILTINS.get(name, name).partition(":")
+        module = module or importlib.import_module(path)
+        _loaded[name] = getattr(module, attr)()
+        if name not in BUILTINS:
+            _sources[name] = (module, _mtime(module))
     return _loaded[name]
+
+
+def activate(name: str) -> None:
+    """route() now uses `name`: when that is a switch, drop the previous engine and call its close()."""
+    with _active_lock:
+        previous, _active[0] = _active[0], name
+        old = _loaded.pop(previous, None) if previous not in (None, name) else None
+    if hasattr(old, "close"):
+        safe(old.close)
 
 
 def safe(fn: Callable[..., Any], *args: Any) -> tuple[Any, Optional[BaseException]]:
@@ -117,20 +160,39 @@ def prepare(block: dict[str, Any]) -> tuple[Any, Optional[dict[str, Any]], Optio
     return engine, (None if exc else options), exc
 
 
+def bad_routing_keys(block: dict[str, Any]) -> dict[str, str]:
+    """The routing keys of an engine block that are out of range: key -> what is wrong."""
+    bad = {}
+    tw = block.get("tie_window", 0)
+    if not isinstance(tw, (int, float)) or isinstance(tw, bool) or not 0 <= tw <= 1:
+        bad["tie_window"] = "tie_window must be a number in [0, 1]"
+    elif "tie_window" in block and block.get("name") == "delegate":
+        bad["tie_window"] = "delegate does not use tie_window: its order is decided"
+    top_k = block.get("top_k", 1)
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 100:
+        bad["top_k"] = "top_k must be an integer from 1 to 100"
+    return bad
+
+
 def merge_engine(stored: Any, new: Optional[dict[str, Any]]) -> tuple[Optional[dict[str, Any]], list[str]]:
     """The engine block to write, and the stored keys it dropped.
 
-    It merges onto `stored` only when `new` names the same engine (or none) and `stored`
-    still validates; otherwise it starts fresh. A None value deletes a key; `new` None
-    deletes the block.
+    It merges onto `stored` when `new` names the same engine (or none), keeping only what
+    still holds: out-of-range routing keys go, and the engine's own options go when they
+    no longer pass prepare(). Another engine starts fresh. A None value deletes a key;
+    `new` None deletes the block.
     """
     if new is None:
         return None, []
     stored = stored if isinstance(stored, dict) else {}
     name = new.get("name", stored.get("name"))
-    keep = name == stored.get("name") and prepare(stored)[2] is None
-    merged = {**(stored if keep else {}), **new, "name": name}
-    dropped = [] if keep else sorted(k for k in stored if k != "name" and k not in new)
+    base = {}
+    if name == stored.get("name"):
+        base = {k: v for k, v in stored.items() if k not in bad_routing_keys(stored)}
+        if prepare(base)[2] is not None:
+            base = {k: v for k, v in base.items() if k in ROUTING_KEYS}
+    merged = {**base, **new, "name": name}
+    dropped = sorted(k for k in stored if k != "name" and k not in base and k not in new)
     return {k: v for k, v in merged.items() if v is not None}, dropped
 
 

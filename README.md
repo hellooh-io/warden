@@ -205,10 +205,9 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
   validates (the result lists any stored keys it dropped as `dropped`); a
   `null` value inside `engine` clears that key, and `engine: null` goes back to
   `fuzzy`. A new engine block is checked against the engine before it is
-  written. Only built-in
-  engine names are accepted here: a `module:attr` engine runs code from
-  config, so set it with `warden engine use` or the config file. Pass
-  `descriptions: {}` to remove every override. Refer to [Routing](#routing).
+  written. It takes built-in engine names only (see [SECURITY.md](SECURITY.md)).
+  Pass `descriptions: {}` to remove every override. Refer to
+  [Routing](#routing).
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
   [Always-on Skills](#always-on-skills-auto_start).
@@ -300,9 +299,9 @@ it did before engines existed.
 
 Every engine gets the same treatment from routing. `exclude` and
 `descriptions` apply before the engine sees the catalog. The engine only
-ranks. Then routing applies the tie window, `priority_order`, rule `prefer`,
-`top_k` and the fallback the same way for every engine except `fuzzy`, which
-keeps its own additive boosts (see [Routing](#routing)).
+ranks. Then routing applies `priority_order`, rule `prefer` and the fallback
+the same way for every engine except `fuzzy`, which keeps its own additive
+boosts (see [Routing](#routing)).
 
 **Measured accuracy.** `warden engine eval` runs two locked catalogs of 8 cases
 each, under their locked routing config. These are the numbers each engine got:
@@ -383,7 +382,11 @@ warden engine use laya
   vega checks); `route` and `engine list` only check it, so a read-only cache
   works, and a missing or stale link reads as "run: warden engine download
   laya". Options: `model` and `revision`, as for model2vec; the download takes
-  the configured engine pin, and the reader stays pinned.
+  the configured engine pin, and the reader stays pinned. On Windows without
+  symlink rights (no developer mode), the download makes a directory junction
+  instead.
+- Memory: the loaded model takes about 5 GB. When `route` switches to another
+  engine, warden drops laya and frees it.
 - How it decides: vega answers one choice question over up to 8 candidates
   (the fuzzy top 5 and the model2vec top 5), and warden routes on its
   calibrated `route`. When that is `review` (vega abstains at laya's default
@@ -403,7 +406,7 @@ warden engine use laya
 Select it when your agent can run a small, cheap subagent and you want a model
 to make the pick without running one in warden. warden returns the fuzzy top
 hits merged with the model2vec top hits (when model2vec is available), then the
-rest of the catalog in catalog order, cut at `top_k` (default 20 for delegate).
+rest of the catalog in catalog order, cut at `top_k`.
 Each candidate carries its routing `description`, and its reason says `ranked
 by fuzzy+model2vec`, `ranked by fuzzy` or `unranked (catalog order)`; the
 `score` only reflects that order.
@@ -424,17 +427,17 @@ by fuzzy+model2vec`, `ranked by fuzzy` or `unranked (catalog order)`; the
 - `name` — `fuzzy`, `model2vec`, `laya`, `delegate`, or `module:attr` for your
   own engine (see below).
 - `tie_window` — a number in [0, 1], default 0.05. See the tie-break below.
-- `top_k` — an integer from 1 to 100, default 5 (20 for `delegate`). An
-  engine's results never hold more candidates than this. There is no score
-  floor: correct picks can score as low as 0.014.
+- `top_k` — an integer from 1 to 100, default 5, or 20 for any engine that
+  returns a `delegate` instruction. An engine's results never hold more
+  candidates than this. There is no score floor: correct picks can score as low
+  as 0.014.
 - Any other key is the engine's own option. An engine rejects keys it does not
-  know; `warden engine use` reports that before it writes, and `route` falls
-  back to `fuzzy` if a hand edit slips one in.
+  know, and `warden engine use` reports that before it writes.
 
 Defaults apply when `route` runs; they are never written to the config.
 `tie_window` and `top_k` do not apply to `fuzzy`, and an engine whose order is
-its own decision (laya, delegate) skips the tie window. For the other engines,
-each candidate's `score` is the engine's raw score, rounded to 4 places, and
+its own decision (laya, delegate) skips the tie window; delegate rejects
+`tie_window`. For the other engines, each candidate's `score` is the engine's raw score, rounded to 4 places, and
 its `reasons` start with the configured engine name and the score, for example
 `model2vec 0.71`, `laya 0.79` or `my_engine:WordMatch 1.00`.
 
@@ -450,12 +453,12 @@ a clear winner always stands. The winner's reasons add, for example,
 (`warden engine download` fills it), and never uses the network. When the
 configured engine cannot run (the extra is missing, the weights are missing or
 incomplete, a `module:attr` does not import, its options do not validate, or
-the engine raises), `route()` uses `fuzzy`. It adds `engine <name> unavailable:
+the engine raises, `SystemExit` included), `route()` uses `fuzzy`. It adds `engine <name> unavailable:
 <why>; fuzzy fallback` to the candidate reasons and as the top-level `reason`
 (so it shows even with no candidates); a model that fails to load names the fix
 (`run: warden engine download <name>`). It prints a warning to stderr once per
-engine and kind of failure. It never raises to
-the caller, and it never writes to stdout.
+engine and kind of failure. It never raises to the caller, and anything an
+engine prints goes to stderr, never stdout (the MCP transport).
 
 **Measured example: description overrides (not the eval).** The eval above
 uses the locked config with no overrides. As a one-off check, the web catalog
@@ -494,14 +497,13 @@ a `module:attr` name:
   shown in place of `<engine> <score>`).
 
 Optional: `download(options)`, which `warden engine download` calls to fetch
-weights.
+weights, and `close()`, which `route` calls once when it switches to another
+engine, to free a loaded model.
 
-Import optional dependencies inside the methods. Anything the engine prints
-goes to stderr, because stdout is the MCP transport. If it fails to import, its
-`validate` breaks, or it raises (`SystemExit` included), `route` falls back to
-`fuzzy` and says why. A `module:attr` engine is code that warden imports and
-runs from your configuration: use only a module you trust. The `admin` MCP tool
-cannot set one (see [SECURITY.md](SECURITY.md)).
+Import optional dependencies inside the methods; failures fall back as above.
+warden reloads a `module:attr` engine when its source file changes. It is code
+that warden imports and runs from your configuration: use only a module you
+trust (see [SECURITY.md](SECURITY.md)).
 
 This one counts the task's words that appear in each description:
 

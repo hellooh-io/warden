@@ -29,6 +29,6 @@ def patch_engines(fakes, clear=False):
     for name, fake in fakes.items():
         fake.name = name
     builtins = {"fuzzy": engines.BUILTINS["fuzzy"], **{n: f"fake:{n}" for n in fakes}}
-    with mock.patch.dict(engines._loaded, fakes, clear=clear), \
+    with mock.patch.dict(engines._loaded, fakes, clear=clear), mock.patch.object(engines, "_active", [None]), \
             mock.patch.dict(engines.BUILTINS, builtins if clear else {}, clear=clear):
         yield

@@ -9,7 +9,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
 from warden.engines import delegate, get_engine, model2vec
-from warden.routing import _validate_routing, plan_route
+from warden.routing import DELEGATE_TOP_K, _validate_routing, plan_route
 
 HAVE_M2V = model2vec.available()[0]
 SHOVELS = CATALOGS["shovels"]["entries"]
@@ -69,7 +69,11 @@ class DelegateTests(unittest.TestCase):
         routing = _validate_routing({"engine": {"name": "delegate"}})
         with mock.patch.object(model2vec, "available", return_value=(False, "x")):
             got = plan_route(catalog, "zzz", None, routing, None)
-        self.assertEqual(len(got["candidates"]), delegate.DEFAULT_TOP_K)
+        self.assertEqual(len(got["candidates"]), DELEGATE_TOP_K)
+
+    def test_tie_window_is_rejected_because_the_order_is_decided(self):
+        with self.assertRaisesRegex(ValueError, "delegate does not use tie_window: its order is decided"):
+            _validate_routing({"engine": {"name": "delegate", "tie_window": 0.1}})
 
     def test_exclude_applies_and_no_candidates_drops_the_instruction(self):
         got = _route("dig a hole", {"exclude": [e["name"] for e in SHOVELS]}, dense=[])

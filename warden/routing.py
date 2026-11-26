@@ -10,7 +10,6 @@ import sys
 from fnmatch import fnmatch
 
 from . import engines
-from .engines.delegate import DEFAULT_TOP_K as DELEGATE_TOP_K
 from .registry import save_registry
 from .search import score
 
@@ -24,6 +23,7 @@ DEFAULT_ROUTING = {"mode": "auto", "priority_order": [], "exclude": [], "rules":
 # routing.engine keys routing reads, with their defaults applied at use time (never stored);
 # every other key (beside name) is the engine's own option.
 ENGINE_DEFAULTS = {"tie_window": 0.05, "top_k": 5}
+DELEGATE_TOP_K = 20  # top_k's default for any engine that returns a delegate instruction: a subagent reads more
 RECOVER = "to go back to the default, run `warden engine use fuzzy`"
 
 _warned = set()  # fallback reasons already reported on stderr this process
@@ -126,10 +126,6 @@ def _validate_routing(routing) -> dict:
     return out
 
 
-def _is_num(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
-
-
 def _validate_engine(block) -> dict:
     """The block's shape only: the engine is never imported here (see load_routing)."""
     if not isinstance(block, dict):
@@ -138,12 +134,8 @@ def _validate_engine(block) -> dict:
     if not isinstance(name, str) or not engines.is_known(name):
         raise ValueError(f"routing.engine.name must be {', '.join(engines.BUILTINS)} or module:attr, "
                          f"got {name!r}; {RECOVER}")
-    tw = block.get("tie_window", 0)
-    if not _is_num(tw) or not 0 <= tw <= 1:
-        raise ValueError(f"routing.engine.tie_window must be a number in [0, 1]; {RECOVER}")
-    top_k = block.get("top_k", 1)
-    if not isinstance(top_k, int) or isinstance(top_k, bool) or not 1 <= top_k <= 100:
-        raise ValueError(f"routing.engine.top_k must be an integer from 1 to 100; {RECOVER}")
+    for problem in engines.bad_routing_keys(block).values():
+        raise ValueError(f"routing.engine.{problem}; {RECOVER}")
     return dict(block)
 
 
@@ -264,6 +256,7 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
 
     fallback = msg = None
     block = routing.get("engine")
+    engines.activate(block.get("name") if block else "fuzzy")  # a switch frees the previous engine
     if block is not None and block.get("name") != "fuzzy":  # fuzzy is the lexical path below
         result, fallback, warn_key = _engine_route(
             catalog, task, block, excluded, prefer_names, priority_order, resolved_mode)

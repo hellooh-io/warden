@@ -41,6 +41,11 @@ class FakeEmbedder:
         return [[float(t.lower().count(w)) for w in VOCAB] for t in texts]
 
 
+def _rank(embed, task, entries):
+    with mock.patch.object(model2vec, "_model2vec_embedder", return_value=embed):
+        return model2vec.rank(task, entries)
+
+
 def _entries():
     return [dict(e) for e in SHOVELS]
 
@@ -59,34 +64,34 @@ class SemanticTests(unittest.TestCase):
         self.assertEqual(out, "[]")
 
     def test_rank_returns_cosine_order(self):
-        res = model2vec.rank("dig garden seedlings", _entries(), embed=FakeEmbedder())
+        res = _rank(FakeEmbedder(), "dig garden seedlings", _entries())
         self.assertEqual([e["name"] for _, e in res], ["hand_trowel", "spade", "backhoe"])
         scores = [s for s, _ in res]
         self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertTrue(all(isinstance(s, float) for s in scores))
 
     def test_zero_vector_scores_zero(self):
-        res = model2vec.rank("nothing in the vocabulary", _entries(), embed=FakeEmbedder())
+        res = _rank(FakeEmbedder(), "nothing in the vocabulary", _entries())
         self.assertEqual([s for s, _ in res], [0.0, 0.0, 0.0])
         self.assertEqual([e["name"] for _, e in res], [e["name"] for e in SHOVELS])  # ties keep catalog order
 
     def test_cache_reused_then_invalidated_on_description_change(self):
         fake = FakeEmbedder()
         entries = _entries()
-        model2vec.rank("dig", entries, embed=fake)
-        model2vec.rank("garden", entries, embed=fake)
+        _rank(fake, "dig", entries)
+        _rank(fake, "garden", entries)
         self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 1)
         entries[2]["description"] = "Excavator for trench work."
-        res = model2vec.rank("excavator trench", entries, embed=fake)
+        res = _rank(fake, "excavator trench", entries)
         self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 2)
         self.assertEqual(res[0][1]["name"], "backhoe")
 
     def test_cached_norms_follow_a_catalog_switch(self):
         fake = FakeEmbedder()
-        model2vec.rank("dig", _entries(), embed=fake)
+        _rank(fake, "dig", _entries())
         other = [{"type": "tool", "name": "x", "description": "garden garden dig"},
                  {"type": "tool", "name": "y", "description": "trench"}]
-        res = model2vec.rank("garden dig", other, embed=fake)
+        res = _rank(fake, "garden dig", other)
         q = fake(["garden dig"])[0]
         want = sorted((model2vec.cosine(q, v) for v in fake([model2vec._blob(e) for e in other])), reverse=True)
         self.assertEqual([s for s, _ in res], want)
@@ -95,10 +100,10 @@ class SemanticTests(unittest.TestCase):
     def test_new_embedder_never_reuses_cached_vectors(self):
         entries = _entries()
         first = FakeEmbedder()
-        model2vec.rank("dig", entries, embed=first)
+        _rank(first, "dig", entries)
         del first  # its id() may now be handed to the next embedder
         second = FakeEmbedder()
-        model2vec.rank("dig", entries, embed=second)
+        _rank(second, "dig", entries)
         self.assertEqual(len([b for b in second.batches if len(b) > 1]), 1)
 
     def test_concurrent_cold_loads_build_one_model(self):
@@ -112,7 +117,7 @@ class SemanticTests(unittest.TestCase):
             return mock.Mock()
         fake = mock.Mock()
         fake.StaticModel.from_pretrained = from_pretrained
-        with mock.patch.object(model2vec, "local_snapshot", return_value="/snap"), \
+        with mock.patch.object(_hub, "local_snapshot", return_value="/snap"), \
                 mock.patch.dict(sys.modules, {"model2vec": fake}):
             threads = [threading.Thread(target=model2vec._model2vec_embedder, args=("m", "r")) for _ in range(8)]
             for t in threads:
@@ -137,16 +142,23 @@ class SemanticTests(unittest.TestCase):
 
         def work(entries, task, want):
             for _ in range(30):
-                got = model2vec.rank(task, entries, embed=fake)[0][1]["name"]
+                got = model2vec.rank(task, entries)[0][1]["name"]
                 if got != want:
                     wrong.append(got)
         threads = [threading.Thread(target=work, args=args) for args in
                    [(a, "garden seedlings", "hand_trowel"), (b, "trench excavator", "x")] * 4]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
+        with mock.patch.object(model2vec, "_model2vec_embedder", return_value=fake):  # patched once, not per thread
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
         self.assertEqual(wrong, [])
+
+    def test_close_drops_the_model_and_the_cache(self):
+        _rank(FakeEmbedder(), "dig", _entries())
+        model2vec._model_slot.update(key=("m", "r"), embed=object())
+        model2vec.Model2Vec().close()
+        self.assertEqual((model2vec._model_slot["key"], model2vec._cache), (None, None))
 
     def test_available_reports_missing_model2vec(self):
         with mock.patch.dict(sys.modules, {"model2vec": None}):
@@ -208,7 +220,7 @@ class SemanticTests(unittest.TestCase):
                     mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp), \
                     mock.patch.dict(model2vec._model_slot, {"key": None, "embed": None}):
                 model2vec.available()
-            model2vec.rank("dig", _entries(), embed=FakeEmbedder())
+            _rank(FakeEmbedder(), "dig", _entries())
             self.assertEqual(dict(os.environ), before)
 
     def test_engine_registered(self):

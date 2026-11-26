@@ -67,9 +67,57 @@ class CustomEngineGuardTests(unittest.TestCase):
         self.assertEqual(out, "")
 
     def test_keyboard_interrupt_still_stops(self):
-        engine = mock.Mock(shared_keys=(), validate=dict, available=mock.Mock(side_effect=KeyboardInterrupt))
+        engine = mock.Mock(validate=dict, available=mock.Mock(side_effect=KeyboardInterrupt))
         with mock.patch.dict(engines._loaded, {"x:Y": engine}), self.assertRaises(KeyboardInterrupt):
             plan_route(_catalog(), "issue", None, {"engine": {"name": "x:Y"}}, None)
+
+
+class EngineLifecycleTests(unittest.TestCase):
+    def setUp(self):
+        for patch in (mock.patch.dict(engines._loaded, clear=True), mock.patch.dict(sys.modules),
+                      mock.patch.object(engines, "_active", [None]), mock.patch.dict(engines._sources, clear=True)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def test_switching_engines_closes_the_previous_one_once(self):
+        a, b = mock.Mock(validate=dict, available=lambda o: (True, "ok"), rank=lambda t, e, o: []), mock.Mock()
+        b.configure_mock(validate=dict, available=lambda o: (True, "ok"), rank=lambda t, e, o: [])
+        engines._loaded.update({"x:A": a, "x:B": b})
+        route = lambda name: plan_route(_catalog(), "issue", None, {"engine": {"name": name}}, None)
+        route("x:A"); route("x:A")
+        a.close.assert_not_called()
+        route("x:B"); route("x:B")
+        a.close.assert_called_once_with()
+        self.assertNotIn("x:A", engines._loaded)
+        plan_route(_catalog(), "issue", None, {}, None)  # back to fuzzy frees B as well
+        b.close.assert_called_once_with()
+
+    def test_a_custom_engine_reloads_when_its_source_changes(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            src = pathlib.Path(tmp, "live_engine.py")
+            body = ("from warden.engines import Decision\n"
+                    "class E:\n"
+                    "    summary = 'x'\n"
+                    "    def validate(self, o): return o\n"
+                    "    def available(self, o): return True, 'ok'\n"
+                    "    def rank(self, t, e, o): return Decision([(SCORE, x) for x in e])\n")
+            src.write_text("SCORE = 0.25\n" + body)
+            with mock.patch.object(sys, "path", [tmp] + sys.path), mock.patch.object(sys, "dont_write_bytecode", True):
+                route = lambda: plan_route(_catalog(), "issue", None, {"engine": {"name": "live_engine:E"}}, None)
+                self.assertEqual(route()["chosen"]["score"], 0.25)
+                first = engines._loaded["live_engine:E"]
+                self.assertEqual(route()["chosen"]["score"], 0.25)
+                self.assertIs(engines._loaded["live_engine:E"], first)  # unchanged source: same instance
+                src.write_text("SCORE = 0.75\n" + body)
+                st = src.stat()
+                os.utime(src, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))
+                self.assertEqual(route()["chosen"]["score"], 0.75)
+                self.assertIsNot(engines._loaded["live_engine:E"], first)
+
+    def test_builtins_never_reload(self):
+        engines.get_engine("fuzzy")
+        self.assertNotIn("fuzzy", engines._sources)
 
 
 @unittest.skipUnless(importlib.util.find_spec("mcp"), "requires the `mcp` package")

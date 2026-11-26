@@ -14,7 +14,6 @@ from typing import Any, Callable, Optional
 
 from . import Decision, check_pin, importable
 from . import _hub
-from ._hub import local_snapshot, weights_missing
 from ..search import _blob
 
 DEFAULT_MODEL = "minishlab/potion-base-32M"
@@ -52,7 +51,7 @@ def _model2vec_embedder(model: str, revision: str) -> Embedder:
     key = (model, revision)
     with _load_lock:
         if _model_slot["key"] != key:
-            path = local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)  # never a hub id at route time
+            path = _hub.local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)  # never a hub id at route time
             with contextlib.redirect_stdout(sys.stderr):
                 from model2vec import StaticModel
 
@@ -67,14 +66,12 @@ def rank(
     entries: list[dict[str, Any]],
     model: str = DEFAULT_MODEL,
     revision: str = DEFAULT_REVISION,
-    embed: Optional[Embedder] = None,
 ) -> list[tuple[float, dict[str, Any]]]:
     """Every entry with its cosine to the task, best first (ties keep catalog order)."""
-    if embed is None:
-        try:
-            embed = _model2vec_embedder(model, revision)
-        except Exception as exc:  # available() is a file check; a failed load surfaces here, with the fix
-            raise RuntimeError(weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)) from exc
+    try:
+        embed = _model2vec_embedder(model, revision)
+    except Exception as exc:  # available() is a file check; a failed load surfaces here, with the fix
+        raise RuntimeError(_hub.weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)) from exc
     texts = [_blob(e) for e in entries]
     # The blob also covers input_schema property names, so a schema-only change invalidates too.
     raw = json.dumps(
@@ -102,9 +99,9 @@ def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> t
     if not importable("model2vec"):
         return False, "model2vec not installed (pip install 'warden[semantic]')"
     try:
-        local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)
+        _hub.local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)
     except Exception as exc:
-        return False, weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)
+        return False, _hub.weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)
     return True, "ok"
 
 
@@ -119,6 +116,13 @@ class Model2Vec:
 
     def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         return Decision(rank(task, entries, **options))
+
+    def close(self) -> None:
+        """Drop the loaded model and the catalog's vectors."""
+        global _cache
+        with _load_lock:
+            _model_slot.update(key=None, embed=None)
+            _cache = None
 
     def download(self, options: dict[str, Any]) -> str:
         """The configured model/revision, else the default pin."""

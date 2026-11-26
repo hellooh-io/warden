@@ -401,8 +401,8 @@ class EngineCliTests(unittest.TestCase):
         self._write_config({"routing": {"engine": {"name": "model2vec", "floor": 1, "top_k": 4}}})
         rc, out, err = self._run(["engine", "use", "model2vec", "--tie-window", "0.1"])
         self.assertEqual(rc, 0)
-        self.assertIn("note: dropped stored engine key(s): floor, top_k", err)
-        self.assertEqual(self._eng(self.tmp_env), {"name": "model2vec", "tie_window": 0.1})
+        self.assertIn("note: dropped stored engine key(s): floor\n", err)  # top_k is still valid, so it stays
+        self.assertEqual(self._eng(self.tmp_env), {"name": "model2vec", "top_k": 4, "tie_window": 0.1})
 
     def test_engine_list_shows_each_engine(self):
         with _fake_engine(_oracle_rank, ok=False, why="no weights here"):
@@ -475,6 +475,15 @@ class EngineCliTests(unittest.TestCase):
         rc, _, err = self._run(["engine", "eval", "--engine", "delegate"])
         self.assertEqual(rc, 2)
         self.assertIn("subagent", err)
+        self.assertNotIn("install", err)
+
+    def test_engine_use_keeps_valid_stored_keys_and_drops_an_out_of_range_one(self):
+        self._write_config({"routing": {"engine": {"name": "model2vec", "top_k": 0, "tie_window": 0.1,
+                                                   "model": "m", "revision": "r"}}})
+        rc, _, err = self._run(["engine", "use", "model2vec"])
+        self.assertEqual(rc, 0)
+        self.assertIn("note: dropped stored engine key(s): top_k", err)
+        self.assertEqual(self._eng(self.tmp_env), {"name": "model2vec", "tie_window": 0.1, "model": "m", "revision": "r"})
 
     def test_removed_semantic_commands_are_gone(self):
         for argv in (["semantic", "eval"], ["routing", "semantic", "on"]):

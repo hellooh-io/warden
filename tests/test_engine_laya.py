@@ -57,14 +57,23 @@ def _entries(n, desc="tool for digging holes in garden soil. More detail here.")
             for i in range(n)]
 
 
+def _agent(agent):
+    return mock.patch.object(laya, "_laya_agent", return_value=agent)
+
+
+def _rank(agent, task, entries):
+    with _agent(agent):
+        return laya.Laya().rank(task, entries, {})
+
+
 def _no_m2v():
     return mock.patch.object(model2vec, "available", return_value=(False, "no"))
 
 
 def _route(agent, entries, routing=None, context=None):
     routing = _validate_routing({**(routing or {}), "engine": {"name": "laya"}})
-    rank = lambda task, entries, options: laya.Laya().rank(task, entries, {}, agent=agent)
-    with _no_m2v(), patch_engines({"laya": FakeEngine(rank, lambda options: (True, "ok"))}):
+    rank = lambda task, entries, options: laya.Laya().rank(task, entries, {})
+    with _no_m2v(), _agent(agent), patch_engines({"laya": FakeEngine(rank, lambda options: (True, "ok"))}):
         return plan_route(entries, "digging holes", context, routing, None)
 
 
@@ -72,7 +81,7 @@ class LayaEngineTests(unittest.TestCase):
     def test_auto_route_picks_choice_in_probability_order(self):
         agent = FakeAgent({"s0/t0": 0.1, "s1/t1": 0.8, "s2/t2": 0.1})
         with _no_m2v():
-            got = laya.Laya().rank("digging holes", _entries(3), {}, agent=agent)
+            got = _rank(agent, "digging holes", _entries(3))
         self.assertEqual([qualified(e) for _, e in got], ["s1/t1", "s0/t0", "s2/t2"])
         self.assertIsNone(got.abstain)
         self.assertTrue(got.decided)
@@ -125,7 +134,7 @@ class LayaEngineTests(unittest.TestCase):
         self.assertEqual(qualified(_route(agent, _entries(3))["chosen"]), "s0/t0")
         review = FakeAgent({"s0/t0": 0.4, "s1/t1": 0.3, "s2/t2": 0.3}, unbound=True)
         with _no_m2v():
-            got = laya.Laya().rank("digging holes", _entries(3), {}, agent=review)
+            got = _rank(review, "digging holes", _entries(3))
         self.assertIn("unbound (reported, not routed on)", got.abstain)
 
     def test_candidates_come_only_from_the_union(self):
@@ -136,7 +145,7 @@ class LayaEngineTests(unittest.TestCase):
         agent = FakeAgent()
         with mock.patch.object(model2vec, "available", return_value=(True, "ok")), \
                 mock.patch.object(model2vec, "rank", return_value=dense):
-            got = laya.Laya().rank("shovel", lex + emb, {}, agent=agent)
+            got = _rank(agent, "shovel", lex + emb)
         names = [qualified(e) for _, e in got]
         self.assertEqual(len(names), laya.LAYA_CAP)
         self.assertEqual(len(set(names)), len(names))
@@ -221,10 +230,36 @@ class LayaEngineTests(unittest.TestCase):
                 t.join()
         self.assertEqual(len(built), 1)
 
+    def test_reader_link_falls_back_to_a_junction_on_windows(self):
+        with tempfile.TemporaryDirectory() as hub:
+            reader = pathlib.Path(hub, "models--Qwen--Qwen3.5-0.8B", "snapshots", laya.READER_REVISION)
+            reader.mkdir(parents=True)
+            real_symlink = os.symlink
+            junctions = []
+
+            def junction(src, dst):  # stands in for _winapi.CreateJunction on this POSIX test host
+                junctions.append((src, dst))
+                real_symlink(src, dst)
+            fake_winapi = mock.Mock(CreateJunction=junction)
+            with mock.patch.object(laya.os, "symlink", side_effect=OSError("privilege not held")), \
+                    mock.patch.object(laya.os, "name", "nt"), mock.patch.dict(sys.modules, {"_winapi": fake_winapi}):
+                link = laya._reader_link(str(reader))
+            self.assertEqual(len(junctions), 1)
+            self.assertEqual(os.path.realpath(link), os.path.realpath(reader))
+            os.remove(link)
+            with mock.patch.object(laya.os, "symlink", side_effect=OSError("no")), \
+                    self.assertRaisesRegex(OSError, "no"):
+                laya._reader_link(str(reader))  # elsewhere a failed symlink still raises
+
+    def test_close_drops_the_agent(self):
+        with mock.patch.dict(laya._laya_slot, {"key": ("m", "r"), "agent": object()}):
+            laya.Laya().close()
+            self.assertEqual(laya._laya_slot, {"key": None, "agent": None})
+
     def test_no_candidates_skips_the_model(self):
         agent = FakeAgent()
         with _no_m2v():
-            got = laya.Laya().rank("zzzz", _entries(3), {}, agent=agent)
+            got = _rank(agent, "zzzz", _entries(3))
         self.assertEqual((list(got), agent.calls), ([], []))
 
     def test_first_sentence(self):

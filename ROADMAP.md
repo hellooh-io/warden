@@ -10,7 +10,7 @@ this goal. This document changes over time. Open an issue to propose a change.
   the catalog is a decision engine, set with one key, `routing.engine`
   (`warden engine list|use|download|eval`). Unset, it is `fuzzy`, the
   word-overlap scorer, and `route` behaves as before.
-  - Done: the engine protocol in `warden/engines` and custom engines by
+  - Done: the engine contract in `warden/engines` and custom engines by
     import path (`"name": "pkg.module:factory"`), with a README example that
     a test runs.
   - Done: the model2vec engine (`warden[semantic]`, `potion-base-32M`), the

@@ -66,7 +66,7 @@ def build_parser():
     eu.add_argument("--top-k", type=int, default=None)
     eu.add_argument("--option", action="append", default=[], metavar="KEY=VALUE",
                     help="an engine option (a string value); repeat for more")
-    ed = ensub.add_parser("download", help="fetch an engine's pinned weights (path printed to stderr)")
+    ed = ensub.add_parser("download", help="fetch an engine's weights (path printed to stderr)")
     ed.add_argument("name", nargs="?", default="model2vec")
     ev = ensub.add_parser("eval", help="run the route eval set (needs a source checkout)")
     ev.add_argument("--engine", default=None)
@@ -369,8 +369,9 @@ def _run_eval(args, configured) -> int:
             continue
         results[name] = got
     if len(results) == 1 and args.engine != "fuzzy":
-        print("no engine to evaluate beside fuzzy (install warden[semantic], then run: "
-              "warden engine download model2vec)", file=sys.stderr)
+        if not args.engine:  # an explicit engine was skipped above, with its note
+            print("no engine to evaluate beside fuzzy (install warden[semantic], then run: "
+                  "warden engine download model2vec)", file=sys.stderr)
         return 2
 
     scorers = list(results)

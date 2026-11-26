@@ -41,4 +41,4 @@ def download(model: str, revision: str, files: list[str]) -> str:
 
 
 def weights_missing(what: str, engine: str, exc: BaseException) -> str:
-    return f"weights for {what} not downloaded or incomplete (run: warden engine download {engine}): {type(exc).__name__}"
+    return f"weights for {what} not downloaded or incomplete (run: warden engine download {engine}): {type(exc).__name__}: {exc}"

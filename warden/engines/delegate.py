@@ -2,15 +2,14 @@
 
 Candidates are the fuzzy top hits merged with the model2vec top hits (when model2vec
 is available), deduped, then padded with the remaining entries in catalog order. Routing
-cuts them at top_k (default DEFAULT_TOP_K here) and returns them with their routing
-descriptions, `chosen: None` and a `delegate` instruction. The order is decided, so the
-tie window does not apply.
+cuts them at top_k (20 by default for an engine that delegates) and returns them with
+their routing descriptions, `chosen: None` and a `delegate` instruction. The order is
+decided, so delegate rejects tie_window.
 """
 from typing import Any
 
 from . import Decision, label, union
 
-DEFAULT_TOP_K = 20  # a subagent reads more candidates than routing's default 5
 MAX = 100  # top_k's maximum: routing cuts this list, and its first top_k are the same
 
 INSTRUCTION = ("Give the task and these candidates to a small, cheap subagent, "

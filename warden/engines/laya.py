@@ -57,11 +57,24 @@ def _reader_link(reader: str) -> str:
     """Point the reader link at the pinned snapshot. Only download writes it, and atomically."""
     link = _reader_link_path(reader)
     if os.path.realpath(link) != os.path.realpath(reader):
-        # shortcut: needs symlink support (on Windows, developer mode); upgrade to a copy if that bites
         os.makedirs(os.path.dirname(link), exist_ok=True)
         tmp = f"{link}.tmp-{os.getpid()}-{threading.get_ident()}"
-        os.symlink(reader, tmp)
-        os.replace(tmp, link)
+        try:
+            os.symlink(reader, tmp)
+        except OSError:
+            if os.name != "nt":
+                raise
+            # Windows without symlink rights (no developer mode): a directory junction needs none.
+            import _winapi
+            _winapi.CreateJunction(reader, tmp)
+        try:
+            os.replace(tmp, link)
+        except OSError:
+            if os.name != "nt" or not os.path.lexists(link):
+                raise
+            # Windows will not replace an existing directory link: remove it, then move ours in.
+            os.rmdir(link) if os.path.isdir(link) else os.unlink(link)
+            os.replace(tmp, link)
     return link
 
 
@@ -109,7 +122,7 @@ class Laya:
             return False, _hub.weights_missing(_what(model, revision), "laya", exc)
         return True, "ok"
 
-    def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any], agent: Any = None) -> Decision:
+    def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         """vega's probability per candidate, its choice first; abstains when vega routes to review.
 
         The decision is vega's `route`/`choice` (calibrated), so the Decision is marked `decided`
@@ -119,12 +132,11 @@ class Laya:
         out = Decision(decided=True)
         if not candidates:
             return out
-        if agent is None:
-            model, revision = options.get("model", LAYA_MODEL), options.get("revision", LAYA_REVISION)
-            try:
-                agent = _laya_agent(model, revision)
-            except Exception as exc:  # available() is a file check; a failed load surfaces here, with the fix
-                raise RuntimeError(_hub.weights_missing(_what(model, revision), "laya", exc)) from exc
+        model, revision = options.get("model", LAYA_MODEL), options.get("revision", LAYA_REVISION)
+        try:
+            agent = _laya_agent(model, revision)
+        except Exception as exc:  # available() is a file check; a failed load surfaces here, with the fix
+            raise RuntimeError(_hub.weights_missing(_what(model, revision), "laya", exc)) from exc
         state, questions = laya_prompt(task, candidates)
         with contextlib.redirect_stdout(sys.stderr):
             answer = agent.predict(state, questions)["answers"]["tool"]
@@ -146,6 +158,21 @@ class Laya:
                 why.append("unbound (reported, not routed on)")
             out.abstain = "laya review: " + ", ".join(why)
         return out
+
+    def close(self) -> None:
+        """Drop the loaded vega agent (about 5 GB in memory) and the accelerator's cached blocks."""
+        with _load_lock:
+            _laya_slot.update(key=None, agent=None)
+        import gc
+        gc.collect()
+        torch = sys.modules.get("torch")  # only if laya loaded it; never imported here
+        for backend in ("cuda", "mps"):
+            try:
+                mod = getattr(torch, backend, None)
+                if mod is not None and mod.is_available():
+                    mod.empty_cache()
+            except Exception:
+                pass  # freeing the cache is best effort
 
     def download(self, options: dict[str, Any]) -> str:
         """The engine (the configured model/revision, else the pin) and the pinned reader, then the reader link."""
