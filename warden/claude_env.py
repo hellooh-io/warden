@@ -1,7 +1,32 @@
 """The only module that touches Claude Code's on-disk config. Parameterized by
 `home` so tests use a fake tree and never the real ~/.claude."""
-import json, pathlib, shutil
+import json, pathlib, re, shutil
 from typing import Any
+
+# Plugin components, checked against https://code.claude.com/docs/en/plugins-reference.md
+# (manifest reference, 2026-11-25). warden carries only skills (the default skills/ dir)
+# and hooks; every other component is a named feature that blocks a full migration.
+CARRIED = {"skills", "hooks"}
+_MANIFEST_META = {"$schema", "name", "displayName", "version", "description", "author", "homepage",
+                  "repository", "license", "keywords", "metadata", "icon", "documentationUrl",
+                  "supportUrl", "privacyPolicyUrl", "termsOfServiceUrl", "defaultEnabled", "engines",
+                  "types"}
+_MANIFEST_FEATURES = {"commands": "commands", "agents": "agents", "mcpServers": "mcp",
+                      "lspServers": "lsp", "outputStyles": "output_styles", "workflows": "workflows",
+                      "channels": "channels", "userConfig": "user_config", "dependencies": "dependencies",
+                      "statusLine": "statusline", "hooks": "hooks"}
+_EXPERIMENTAL = {"themes": "themes", "monitors": "monitors"}
+_ROOT_DIRS = {"skills": "skills", "commands": "commands", "agents": "agents", "output-styles": "output_styles",
+              "workflows": "workflows", "themes": "themes", "monitors": "monitors", "bin": "bin"}
+_ROOT_FILES = {".mcp.json": "mcp", ".lsp.json": "lsp", "SKILL.md": "unknown:SKILL.md",
+               "settings.json": "unknown:settings.json"}
+_DEFAULT_SKILLS = {"skills", "./skills", "skills/", "./skills/"}
+
+
+def plugin_data_dir(home, key) -> pathlib.Path:
+    """``~/.claude/plugins/data/<id>/``: each id character outside [A-Za-z0-9_-] becomes ``-``
+    (plugins-reference; seen as ``plugins/data/probe-probe-mkt`` for ``probe@probe-mkt``)."""
+    return pathlib.Path(home) / ".claude" / "plugins" / "data" / re.sub(r"[^A-Za-z0-9_-]", "-", key)
 
 class ClaudeEnv:
     def __init__(self, home: pathlib.Path = None):
@@ -84,6 +109,151 @@ class ClaudeEnv:
             chosen = {k: v for k, v in chosen.items() if k != "_hash"}
             out.append(chosen)
         out.sort(key=lambda c: (c["plugin_key"], c["name"]))
+        return out
+
+    # ------------------------------------------------------------------ plugins
+    def plugin_root(self, key) -> pathlib.Path | None:
+        """The plugin's active version dir in the cache (``cache/<marketplace>/<plugin>/<version>``)."""
+        plugin, _, market = key.partition("@")
+        base = self.plugins_cache / market / plugin
+        dirs = sorted(d for d in base.iterdir() if d.is_dir()) if base.is_dir() else []
+        if not dirs:
+            return None
+        active = [d for d in dirs if d.name in self._active_plugin_dirs().get(key, set())]
+        return (active or dirs)[-1]
+
+    def plugin_manifest(self, root) -> dict:
+        try:
+            d = self._read_json(pathlib.Path(root) / ".claude-plugin" / "plugin.json")
+        except ValueError:
+            return {"__malformed__": True}
+        return d if isinstance(d, dict) else {"__malformed__": True}
+
+    def marketplace_entry(self, key) -> dict | None:
+        plugin, _, market = key.partition("@")
+        known = self._read_json(self.home / ".claude" / "plugins" / "known_marketplaces.json")
+        loc = (known.get(market) or {}).get("installLocation") or str(
+            self.home / ".claude" / "plugins" / "marketplaces" / market)
+        try:
+            d = self._read_json(pathlib.Path(loc) / ".claude-plugin" / "marketplace.json")
+        except ValueError:
+            return None
+        return next((p for p in d.get("plugins") or [] if isinstance(p, dict) and p.get("name") == plugin), None)
+
+    def _hook_sources(self, root, manifest) -> list:
+        """Every hooks object the plugin declares: hooks/hooks.json and the manifest's ``hooks``."""
+        root = pathlib.Path(root)
+        out = []
+        default = root / "hooks" / "hooks.json"
+        if default.exists():
+            out.append(self._read_json(default))
+        decl = manifest.get("hooks")
+        for item in ([decl] if isinstance(decl, (str, dict)) else decl or []):
+            if isinstance(item, dict):
+                out.append(item)
+            elif isinstance(item, str):
+                path = (root / item).resolve()
+                if path != default.resolve() and path.exists():
+                    out.append(self._read_json(path))
+        return out
+
+    def plugin_hooks(self, key) -> list[dict]:
+        """``[{plugin, plugin_root, event, matcher, hook}]``; ``hook`` is the handler, verbatim."""
+        root = self.plugin_root(key)
+        if root is None:
+            return []
+        out = []
+        for src in self._hook_sources(root, self.plugin_manifest(root)):
+            events = src.get("hooks") if isinstance(src.get("hooks"), dict) else src
+            for event, groups in (events or {}).items():
+                if not isinstance(groups, list):
+                    continue
+                for group in groups:
+                    if not isinstance(group, dict):
+                        continue
+                    for hook in group.get("hooks") or []:
+                        if isinstance(hook, dict):
+                            out.append({"plugin": key, "plugin_root": str(root), "event": event,
+                                        "matcher": group.get("matcher"), "hook": hook})
+        return out
+
+    def _dependents(self, key) -> list[str]:
+        plugin, _, market = key.partition("@")
+        out = []
+        for other in (self._read_json(self.installed_plugins).get("plugins") or {}):
+            root = self.plugin_root(other) if other != key else None
+            if root is None:
+                continue
+            for dep in self.plugin_manifest(root).get("dependencies") or []:
+                name, mkt = (dep.partition("@")[::2] if isinstance(dep, str)
+                             else (dep.get("name"), dep.get("marketplace")) if isinstance(dep, dict) else (None, None))
+                if name == plugin and (not mkt or mkt == market):
+                    out.append(other)
+        return out
+
+    def plugin_features(self, key) -> set[str]:
+        """What the plugin ships. ``CARRIED`` features move with warden; any other entry blocks a
+        full migration. ``unknown:<what>`` names anything warden does not recognize."""
+        root = self.plugin_root(key)
+        if root is None:
+            return {"unknown:not-installed"}
+        feats: set[str] = set()
+        manifest = self.plugin_manifest(root)
+        hooks = self.plugin_hooks(key)
+        hook_text = json.dumps([h["hook"] for h in hooks])
+        for k, v in manifest.items():
+            if k in _MANIFEST_META:
+                continue
+            if k == "__malformed__":
+                feats.add("unknown:malformed plugin.json")
+            elif k == "skills":
+                vals = [v] if isinstance(v, str) else v if isinstance(v, list) else [None]
+                if not all(isinstance(x, str) and x in _DEFAULT_SKILLS for x in vals):
+                    feats.add("unknown:skills paths")
+            elif k == "experimental" and isinstance(v, dict):
+                feats.update(_EXPERIMENTAL.get(sub, f"unknown:experimental.{sub}") for sub in v)
+            else:
+                feats.add(_MANIFEST_FEATURES.get(k, f"unknown:{k}"))
+        for child in root.iterdir():
+            name = child.name
+            if child.is_dir():
+                if name == "hooks":
+                    if (child / "hooks.json").exists():
+                        feats.add("hooks")
+                elif name in _ROOT_DIRS:
+                    if any(child.iterdir()):
+                        feats.add(_ROOT_DIRS[name])
+                elif not name.startswith(".") and f"${{CLAUDE_PLUGIN_ROOT}}/{name}" not in hook_text:
+                    feats.add(f"unknown:{name}/")  # a dir a copied hook script uses is carried with it
+            elif name in _ROOT_FILES:
+                feats.add(_ROOT_FILES[name])
+        entry = self.marketplace_entry(key) or {}
+        if entry.get("strict") is False:
+            feats.add("unknown:marketplace strict false")
+        for k in ("commands", "agents", "skills", "hooks", "mcpServers", "lspServers", "outputStyles", "themes"):
+            if k in entry:  # a marketplace entry adds components the plugin dir does not show
+                feats.add(f"unknown:marketplace {k}" if k in ("skills", "hooks") else
+                          _MANIFEST_FEATURES.get(k, _EXPERIMENTAL.get(k, f"unknown:{k}")))
+        if hooks:
+            feats.add("hooks")
+        if "${user_config." in hook_text or "CLAUDE_PLUGIN_OPTION_" in hook_text:
+            feats.add("user_config")  # copied hooks get neither the expansion nor the exported options
+        if self._dependents(key):
+            feats.add("dependents")
+        return feats
+
+    def project_enables(self, key) -> list[str]:
+        """Project or local settings files that set ``enabledPlugins[key]`` true (from the
+        ``projects`` keys in ~/.claude.json): disabling only the user setting would not stop it."""
+        out = []
+        for proj in (self._read_json(self.claude_json).get("projects") or {}):
+            for name in ("settings.json", "settings.local.json"):
+                p = pathlib.Path(proj) / ".claude" / name
+                try:
+                    if (self._read_json(p).get("enabledPlugins") or {}).get(key) is True:
+                        out.append(str(p))
+                except (ValueError, OSError):
+                    continue
         return out
 
     def enabled_plugins(self) -> dict[str, bool]:

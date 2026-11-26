@@ -12,6 +12,11 @@ def build_parser():
     m.add_argument("--all", action="store_true")
     m.add_argument("--mcp", nargs="*", default=[]); m.add_argument("--plugins", nargs="*", default=[])
     m.add_argument("--skills", nargs="*", default=[]); m.add_argument("--apply", action="store_true")
+    m.add_argument("--skills-only", action="store_true",
+                   help="With --plugins: register the plugins' skills in warden and keep the plugins enabled. "
+                        "This does not cut Claude Code's own context (the skills still load natively); it gives "
+                        "warden's search and workflow hiding over them, and the plugin's commands, agents and "
+                        "other entry points keep working.")
     m.add_argument("--home", default=None,
                    help="Operate on this Claude home instead of the real ~/.claude (safe testing).")
     a = sub.add_parser("add-mcp"); a.add_argument("name"); a.add_argument("--command", required=True)
@@ -142,6 +147,10 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         targets = {"mcp": "all" if args.all else args.mcp,
                    "plugins": "all" if args.all else args.plugins,
                    "personal_skills": "all" if args.all else args.skills}
+        if args.skills_only:
+            if args.all or not args.plugins:
+                print("warden: --skills-only applies to --plugins only", file=sys.stderr); return 2
+            targets["plugins_skills_only"], targets["plugins"] = args.plugins, []
         plan = M.plan_migration(cenv, reg, targets)
         if not args.apply:
             print(M.render_plan(plan)); return 0

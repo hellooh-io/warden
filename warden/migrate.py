@@ -1,7 +1,7 @@
 """Plan / apply / restore migrations of Claude MCPs + Skills into warden."""
 import pathlib
 from dataclasses import dataclass, field
-from .claude_env import ClaudeEnv
+from .claude_env import CARRIED, ClaudeEnv
 from . import registry as R
 
 @dataclass
@@ -11,6 +11,13 @@ class MigrationPlan:
     move_personal_skills: list[dict] = field(default_factory=list)
     disable_plugins: list[str] = field(default_factory=list)
     remove_mcp: list[str] = field(default_factory=list)
+    # Hooks of the plugins in disable_plugins, captured at plan time so nothing is read
+    # after the Claude-side changes begin (warden/hooks.py copies them into settings).
+    route_hooks: list[dict] = field(default_factory=list)
+    # Skills-only plugins: their skills are registered and the plugin stays enabled.
+    keep_plugins: list[str] = field(default_factory=list)
+    # Full migrations refused, one line each: a plugin warden would break by disabling.
+    refused: list[str] = field(default_factory=list)
 
 def _selected(target, available):
     if target == "all":
@@ -29,8 +36,23 @@ def plan_migration(env: ClaudeEnv, reg: R.Registry, targets) -> MigrationPlan:
     for key in _selected(targets.get("plugins", []), plugin_skills):
         if not enabled.get(key, False):
             continue
+        blocking = sorted(env.plugin_features(key) - CARRIED)
+        if blocking:
+            plan.refused.append(f"{key}: has {', '.join(blocking)}: use --skills-only or keep it native")
+            continue
+        overrides = env.project_enables(key)
+        if overrides:
+            plan.refused.append(f"{key}: enabled in {', '.join(overrides)}, which warden does not change, "
+                                "so its hooks would run twice: disable it there first or use --skills-only")
+            continue
         plan.register_skill_dirs.append(plugin_skills[key]["skills_root"])
         plan.disable_plugins.append(key)
+        plan.route_hooks.extend(env.plugin_hooks(key))
+    for key in _selected(targets.get("plugins_skills_only", []), plugin_skills):
+        if key in plan.disable_plugins or key in reg.skills_only_plugins or key in plan.keep_plugins:
+            continue
+        plan.register_skill_dirs.append(plugin_skills[key]["skills_root"])
+        plan.keep_plugins.append(key)
     personal = {s["name"]: s for s in env.discover_personal_skills()}
     managed = reg.path.parent / "skills"  # config dir, keeps tests hermetic
     for name in _selected(targets.get("personal_skills", []), personal):
@@ -44,8 +66,20 @@ def render_plan(plan: MigrationPlan) -> str:
     lines = ["warden migration (dry run):"]
     for n in plan.register_mcp: lines.append(f"  + register mcp server: {n} (removed from Claude)")
     for k in plan.disable_plugins: lines.append(f"  + register plugin skills + DISABLE plugin: {k} (disables ALL its features)")
+    by_plugin: dict = {}
+    for h in plan.route_hooks:
+        label = h["event"] + (f"({h['matcher']})" if h.get("matcher") else "")
+        labels = by_plugin.setdefault(h["plugin"], [])
+        if label not in labels:
+            labels.append(label)
+    for k, labels in by_plugin.items():
+        n = sum(1 for h in plan.route_hooks if h["plugin"] == k)
+        lines.append(f"  + route {n} hooks for {k}: {', '.join(labels)}")
+    for k in plan.keep_plugins:
+        lines.append(f"  + register plugin skills (plugin stays enabled; its skills still load in Claude Code too): {k}")
     for m in plan.move_personal_skills: lines.append(f"  + move personal skill: {m['name']} -> {m['to']}")
-    if not (plan.register_mcp or plan.disable_plugins or plan.move_personal_skills):
+    for r in plan.refused: lines.append(f"  - not fully migrated: {r}")
+    if not (plan.register_mcp or plan.disable_plugins or plan.move_personal_skills or plan.keep_plugins):
         lines.append("  (nothing to migrate)")
     return "\n".join(lines)
 
@@ -94,9 +128,11 @@ def apply_migration(env: ClaudeEnv, reg: R.Registry, plan: MigrationPlan, run_id
     added_mcp = [name for name, conf in plan.register_mcp.items()
                  if R.add_mcp_server(reg, name, conf.get("command"), conf.get("args"), conf.get("env"))]
     added_dirs = [d for d in plan.register_skill_dirs if R.add_skill_dir(reg, d)]
+    added_keep = [k for k in plan.keep_plugins if k not in reg.skills_only_plugins]
+    reg.skills_only_plugins.extend(added_keep)
     manifest = {
         "id": run_id, "created": timestamp,
-        "registered": {"mcp_servers": added_mcp, "skill_dirs": added_dirs},
+        "registered": {"mcp_servers": added_mcp, "skill_dirs": added_dirs, "skills_only_plugins": added_keep},
         "claude_actions": actions, "backups": backups,
     }
     reg.migrations.append(manifest)
@@ -112,6 +148,8 @@ def restore(env: ClaudeEnv, reg: R.Registry, run_id) -> bool:
         R.remove(reg, "mcp", name)
     for d in manifest["registered"]["skill_dirs"]:
         R.remove(reg, "skill", d)
+    gone = set(manifest["registered"].get("skills_only_plugins", []))
+    reg.skills_only_plugins = [k for k in reg.skills_only_plugins if k not in gone]
     reg.migrations = [m for m in reg.migrations if m.get("id") != run_id]
     R.save_registry(reg)
     return True
