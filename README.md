@@ -629,8 +629,9 @@ places:
 The pane uses the desktop app's native controls: buttons for the Plugins,
 Skills and MCP servers tabs, and one picker per row. A plugin picks Off (which
 runs `claude plugin disable`), Native or Warden. A skill picks Native, Warden or
-Hidden; a plugin's skill moves with its plugin, so it picks only Warden or
-Hidden once the plugin is behind warden. An MCP server picks Native or Warden.
+Hidden. A plugin's skill moves with its plugin: picking Warden or Hidden for a
+native plugin's skill moves the whole plugin behind warden (and hides that one
+skill), and picking Native moves the whole plugin back. An MCP server picks Native or Warden.
 A warden skill also picks On demand or At session start (auto-start).
 
 Native to Warden runs `warden migrate ... --apply` for that one item, Warden to

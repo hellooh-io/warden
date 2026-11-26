@@ -77,6 +77,30 @@ test('Off switches a native plugin off with the claude CLI', async ($, on) => {
   await ui.unmount()
 })
 
+test("a native plugin's skill moves its whole plugin behind warden", async ($, on) => {
+  const calls: string[][] = []
+  const toasts: string[] = []
+  on('process.run', (_$, e) => {
+    calls.push(e.argv.slice(1))
+    const status = {
+      ...STATUS,
+      items: [...STATUS.items, { kind: 'skill', name: 'lint', plugin: 'alpha@mkt', ref: 'alpha:lint', state: 'native' }],
+    }
+    return ran(e.argv[1] === 'status' ? JSON.stringify(status) : 'ok')
+  })
+  on('ui.toast', (_$, e) => {
+    toasts.push(String(e.text))
+    return { value: undefined }
+  })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab-skills' })
+  await ui.select({ key: 'place-skill-lint', value: 'hidden' })
+  expect(calls).toContainEqual(['migrate', '--plugins', 'alpha@mkt', '--apply'])
+  expect(calls).toContainEqual(['hide', 'alpha:lint'])
+  expect(toasts[0]).toContain('moved all 1 alpha skills with it')
+  await ui.unmount()
+})
+
 test('a warden command that will not run says so', async ($, on) => {
   on('process.run', () => ran('', 127, 'warden: not found'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })

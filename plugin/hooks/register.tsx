@@ -26,17 +26,16 @@ type Run = (args: string[]) => Promise<{ ok: boolean; out: string }>
 
 /**
  * The places a row's picker offers, in order: a plugin can also be Off, a skill Hidden. A plugin's
- * skill moves with its plugin, so before the plugin goes behind warden it offers nothing.
+ * skill offers all three, and Native or Warden moves its whole plugin.
  */
 export function choicesFor(item: WardenItem): WardenPlace[] {
   if (item.kind === 'plugin') return ['off', 'native', 'warden']
   if (item.kind === 'mcp') return ['native', 'warden']
-  if (item.plugin) return item.state === 'native' ? [] : ['warden', 'hidden']
   return ['native', 'warden', 'hidden']
 }
 
 /** The CLI calls that move `item` to `to`, or a reason it cannot move. A step led by `@claude` runs the claude CLI. */
-export function planMove(item: WardenItem, to: WardenPlace): string[][] | string {
+export function planMove(item: WardenItem, to: WardenPlace, owner?: WardenItem): string[][] | string {
   if (item.state === to) return []
   const migrate = () => [['migrate', item.kind === 'plugin' ? '--plugins' : item.kind === 'mcp' ? '--mcp' : '--skills', item.name, '--apply']]
   const restore = () => {
@@ -56,9 +55,16 @@ export function planMove(item: WardenItem, to: WardenPlace): string[][] | string
   if (to === 'off') return 'only plugins switch off'
   if (item.kind === 'mcp') return to === 'native' ? restore() : to === 'warden' ? migrate() : 'an MCP server cannot be hidden'
   if (item.plugin) {
-    if (item.state === 'native') return `a plugin's skills move with it: move ${item.plugin} to Warden first`
-    if (to === 'native') return `a plugin's skills move with it: move ${item.plugin} to Native`
-    return [[to === 'hidden' ? 'hide' : 'unhide', item.ref ?? item.name]]
+    // A plugin's skill moves with its plugin (`owner`): Warden or Native moves the whole plugin.
+    const ref = item.ref ?? item.name
+    if (item.state === 'native' || to === 'native') {
+      if (!owner) return `warden does not list the plugin ${item.plugin}`
+      const moved = planMove(owner, to === 'native' ? 'native' : 'warden')
+      if (typeof moved === 'string') return moved
+      if (to === 'native') return item.state === 'hidden' ? [['unhide', ref], ...moved] : moved
+      return to === 'hidden' ? [...moved, ['hide', ref]] : moved
+    }
+    return [[to === 'hidden' ? 'hide' : 'unhide', ref]]
   }
   const ref = item.ref ?? item.name
   if (item.state === 'native') return to === 'hidden' ? [...migrate(), ['hide', ref]] : migrate()
@@ -100,7 +106,13 @@ function makeWarden(run: Run): Warden {
     move: async ({ kind, name, to }) => {
       const item = (await status({})).items.find(i => i.kind === kind && i.name === name)
       if (!item) return { ok: false, message: `warden does not list ${kind} ${name}` }
-      const note = item.kind !== 'skill' ? '; run /reload-plugins or restart Claude Code to apply' : ''
+      const owner = item.plugin ? (await status({})).items.find(i => i.kind === 'plugin' && i.name === item.plugin) : undefined
+      const movesPlugin = !!owner && (item.state === 'native' || to === 'native')
+      const note = item.kind !== 'skill' || movesPlugin ? '; run /reload-plugins or restart Claude Code to apply' : ''
+      if (movesPlugin && owner) {
+        const siblings = (await status({})).items.filter(i => i.kind === 'skill' && i.plugin === owner.name).length
+        return apply(planMove(item, to, owner), `${name}: ${PLACE_LABEL[to]}; moved all ${siblings} ${owner.name.split('@')[0]} skills with it${note}`)
+      }
       if (to === 'native' && item.migration) {
         // restore undoes the whole migration: say what else goes back with it.
         const others = (await status({})).items.filter(i => i !== item && i.kind !== 'skill' && i.migration === item.migration)
@@ -253,7 +265,7 @@ export async function wardenView($: EngineInterface, els: Els) {
               const isBusy = running === `${item.kind}:${item.name}`
               const choices = choicesFor(item)
               const { name, source } = titleOf(item)
-              const hint = isBusy ? 'Updating...' : choices.length === 0 ? 'Loads with its plugin' : SHORT_HINT[item.state]
+              const hint = isBusy ? 'Updating...' : SHORT_HINT[item.state]
               return (
                 <Box key={`row-${item.kind}-${item.name}`} flexDirection="row" alignItems="center" gap={2}>
                   <Box flexDirection="column" flexGrow={1} flexShrink={1}>
