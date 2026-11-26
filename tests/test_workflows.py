@@ -146,6 +146,14 @@ class CliWorkflowTests(_Home):
         self.assertEqual(err.count("\n"), 1)
         self.assertIn("cycle", err)
 
+    def test_list_flags_a_cycle_only_visible_through_a_plugin_name(self):
+        self._write({"skill_dirs": [str(self.root / "cache")], "workflows": {"deploy": ["pa:build"],
+                                                                            "build": ["deploy"]}})
+        _write_skill(self.root / "cache", "deploy", "deploy", "d")
+        listing = json.loads(self._cli(["list"])[1])
+        self.assertIn("cycle", listing["workflows_error"])
+        self.assertEqual(listing["hidden"], 0)
+
     def test_remove_works_on_a_hand_edited_bad_block(self):
         self._write({"workflows": {"a": ["b"], "b": ["a"]}})
         self.assertEqual(self._cli(["workflow", "remove", "a"])[0], 0)

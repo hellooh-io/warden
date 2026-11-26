@@ -112,6 +112,13 @@ class ApplyTests(_Base):
         self.assertEqual(json.loads(self.env.settings.read_text())["enabledPlugins"], before["enabledPlugins"])
         self.assertNotIn("hooks", json.loads(self.env.settings.read_text()))
 
+    def test_stale_fixes_survive_a_malformed_hooks_json(self):
+        self.reg.skill_dirs = [str(self.tmp / "gone")]
+        R.save_registry(self.reg)
+        R.hooks_path(self.reg).write_text("{oops")
+        C.apply_group("stale", self.reg, self.env, self.issues(), "c1")
+        self.assertEqual(R.load_registry(self.reg.path).skill_dirs, [])
+
     def test_native_copy_move_restores(self):
         _skill(self.env.skills_dir, "deploy")
         own = self.tmp / "own"
@@ -128,9 +135,13 @@ class ApplyTests(_Base):
         self.reg.skill_dirs = [str(root / "skills")]
         done = C.apply_group("native", self.reg, self.env, self.issues(), "c1")
         self.assertEqual(done, ["not fully migrated: cmd@m: has commands: use --skills-only or keep it native",
-                                "recorded as skills-only (plugin stays enabled): cmd@m"])
+                                "recorded as skills-only (plugin stays enabled): cmd@m "
+                                "(undo with: warden restore --id c1k)"])
         self.assertTrue(self.env.enabled_plugins()["cmd@m"])
         self.assertNotIn("native_plugin", self.kinds())  # not flagged again
+        self.assertTrue(restore(self.env, self.reg, "c1k"))  # and restorable
+        self.assertEqual(self.reg.skills_only_plugins, [])
+        self.assertEqual(self.reg.skill_dirs, [str(root / "skills")])  # registered before; kept
 
     def _cli(self, argv, answers):
         from warden.cli import build_parser, _run_cleanup

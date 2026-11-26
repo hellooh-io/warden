@@ -175,12 +175,12 @@ def restore(env: ClaudeEnv, reg: R.Registry, run_id) -> bool:
     manifest = next((m for m in reg.migrations if m.get("id") == run_id), None)
     if manifest is None:
         return False
+    store = R.load_hooks(reg, strict=True)  # before any change: a malformed file stops the restore untouched
     _rollback(env, manifest["claude_actions"])  # reverse the recorded Claude-side actions; raises to keep the manifest
     # Only after the rollback succeeded: drop the hooks of the plugins this run disabled
     # and re-sync. Copies come from what stays in hooks.json, so restoring runs out of
     # order never removes hooks another run still needs.
     disabled = {a["key"] for a in manifest["claude_actions"] if a.get("type") == "disable_plugin"}
-    store = R.load_hooks(reg, strict=True)
     store["hooks"] = [h for h in store["hooks"] if h.get("plugin") not in disabled]
     R.save_hooks(reg, H.sync_hooks(env, store, None, run_id))
     for name in manifest["registered"]["mcp_servers"]:

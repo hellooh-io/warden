@@ -63,7 +63,7 @@ def load_hooks(reg, strict=False) -> dict:
             raise ValueError("not an object of hooks/written lists")
     except ValueError as exc:  # JSONDecodeError is a ValueError
         if strict:
-            raise ValueError(f"{p} is malformed ({exc}); fix or remove it before migrating") from exc
+            raise ValueError(f"{p} is malformed ({exc}); fix or remove it, then run the command again") from exc
         print(f"warden: {p} is malformed ({exc}); reading it as no managed hooks.", file=sys.stderr)
         return empty
     return {"hooks": list(d.get("hooks", [])), "written": list(d.get("written", []))}

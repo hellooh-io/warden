@@ -52,7 +52,7 @@ def run_import(env, reg, now, ask) -> int:
         plugins.setdefault(p["plugin_key"], {"skills_root": p["skills_root"], "count": 0})["count"] += 1
     enabled = env.enabled_plugins()
     registered = {C._resolved(d) for d in reg.skill_dirs}
-    served = {s["name"] for s in load_skills(reg.skill_dirs)}
+    served = load_skills(reg.skill_dirs)
     print("Plugins:")
     todo_plugins = []
     for key in sorted(plugins):
@@ -67,7 +67,8 @@ def run_import(env, reg, now, ask) -> int:
     print("Personal skills:")
     todo_skills = []
     for s in env.discover_personal_skills():
-        if s["name"] in served:
+        native = {"name": s["name"], "content": open(s["skill_md"], encoding="utf-8").read()}
+        if C._all_copied([native], served):  # same name and content; a different same-name skill is offered
             print(f"  {s['name']}: already in warden, skipped")
         else:
             print(f"  {s['name']}")

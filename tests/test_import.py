@@ -81,6 +81,14 @@ class ImportWizardTests(unittest.TestCase):
         self.assertEqual((self.home / ".claude" / "settings.json").read_text(), before)
         self.assertEqual(R.load_registry(self.cfg).migrations, [])
 
+    def test_a_different_same_name_skill_is_still_offered(self):
+        other = self.tmp / "other"
+        _skill(other, "build", "A different build.")
+        self.cfg.parent.mkdir(parents=True, exist_ok=True)
+        self.cfg.write_text(json.dumps({"skill_dirs": [str(other)]}))
+        _, out, prompts = self._wizard(["k", "k", "k"])
+        self.assertIn("build: [m]ove / [k]eep? [m]: ", prompts)
+
     def test_a_cycle_is_skipped(self):
         skills = [{"type": "skill", "name": "a", "path": "/a", "content": "use `b`"},
                   {"type": "skill", "name": "b", "path": "/b", "content": "use `a`"}]

@@ -96,6 +96,33 @@ class StrictStoreTests(_Base):
         self.assertEqual(self.settings(), before)
 
 
+class StrictRestoreTests(_Base):
+    def test_restore_with_a_malformed_hooks_json_changes_nothing(self):
+        add_plugin(self.home, "a@m", hooks=command_hook("a", "Bash"))
+        self.migrate("a@m")
+        after = self.settings()
+        R.hooks_path(self.reg).write_text("{oops")
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            restore(self.env, self.reg, "r1")
+        self.assertEqual(self.settings(), after)  # plugin still disabled, copies still there
+        self.assertEqual([m["id"] for m in self.reg.migrations], ["r1"])
+
+    def test_cli_reports_it_in_one_line(self):
+        import io
+        from contextlib import redirect_stderr
+        from warden.cli import run
+        add_plugin(self.home, "a@m", hooks=command_hook("a", "Bash"))
+        R.save_registry(self.reg)
+        R.hooks_path(self.reg).write_text("{oops")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = run(["migrate", "--plugins", "a@m", "--apply", "--home", str(self.home)],
+                     env={"WARDEN_CONFIG": str(self.reg.path), "WARDEN_HOME": str(self.reg.path.parent)})
+        self.assertEqual(rc, 2)
+        self.assertNotIn("Traceback", err.getvalue())
+        self.assertIn("malformed", err.getvalue())
+
+
 class ApplyRestoreTests(_Base):
     def test_round_trip_and_out_of_order_restores(self):
         add_plugin(self.home, "a@m", skills=("sa",), hooks=command_hook("${CLAUDE_PLUGIN_ROOT}/a.sh", "Bash"))

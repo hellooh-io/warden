@@ -154,29 +154,11 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         print(json.dumps(_listing(reg), indent=2)); return 0
     if cmd == "workflow":
         return _run_workflow(args, reg)
-    if cmd == "import":
-        from .importer import run_import
-        return run_import(cenv, reg, now, _prompt)
-    if cmd == "cleanup":
-        return _run_cleanup(args, reg, cenv, now)
-    if cmd == "migrate":
-        targets = {"mcp": "all" if args.all else args.mcp,
-                   "plugins": "all" if args.all else args.plugins,
-                   "personal_skills": "all" if args.all else args.skills}
-        if args.skills_only:
-            if args.all or not args.plugins:
-                print("warden: --skills-only applies to --plugins only", file=sys.stderr); return 2
-            targets["plugins_skills_only"], targets["plugins"] = args.plugins, []
-        plan = M.plan_migration(cenv, reg, targets)
-        if not args.apply:
-            print(M.render_plan(plan)); return 0
-        run_id, ts = now()
-        man = M.apply_migration(cenv, reg, plan, run_id, ts)
-        print(f"migrated (id={man['id']}). Restart Claude Code to apply. Restore with: warden restore --id {man['id']}")
-        return 0
-    if cmd == "restore":
-        ok = M.restore(cenv, reg, args.id)
-        print("restored" if ok else f"no migration with id {args.id}"); return 0
+    if cmd in ("migrate", "restore", "cleanup", "import"):
+        try:
+            return _run_claude_side(cmd, args, reg, cenv, now)
+        except ValueError as exc:  # e.g. a malformed hooks.json: one line, nothing changed
+            print(f"warden: {exc}", file=sys.stderr); return 2
     if cmd in ("routing", "engine"):
         try:
             return _run_routing(args, reg) if cmd == "routing" else _run_engine(args, reg)
@@ -194,17 +176,44 @@ def _dedupe(seq):
             seen.add(x); out.append(x)
     return out
 
+def _run_claude_side(cmd, args, reg, cenv, now) -> int:
+    """The commands that change Claude Code's side: migrate, restore, cleanup, import."""
+    if cmd == "import":
+        from .importer import run_import
+        return run_import(cenv, reg, now, _prompt)
+    if cmd == "cleanup":
+        return _run_cleanup(args, reg, cenv, now)
+    if cmd == "restore":
+        ok = M.restore(cenv, reg, args.id)
+        print("restored" if ok else f"no migration with id {args.id}"); return 0
+    targets = {"mcp": "all" if args.all else args.mcp,
+               "plugins": "all" if args.all else args.plugins,
+               "personal_skills": "all" if args.all else args.skills}
+    if args.skills_only:
+        if args.all or not args.plugins:
+            print("warden: --skills-only applies to --plugins only", file=sys.stderr); return 2
+        targets["plugins_skills_only"], targets["plugins"] = args.plugins, []
+    plan = M.plan_migration(cenv, reg, targets)
+    if not args.apply:
+        print(M.render_plan(plan)); return 0
+    run_id, ts = now()
+    man = M.apply_migration(cenv, reg, plan, run_id, ts)
+    print(f"migrated (id={man['id']}). Restart Claude Code to apply. Restore with: warden restore --id {man['id']}")
+    return 0
+
+
 def _listing(reg) -> dict:
     """`warden list`: the registry summary, the hidden-skill count and managed hooks per plugin."""
     from .catalog import load_skills
     from .visibility import hidden_paths, validate_workflows
     out = R.summary(reg)
+    skills = load_skills(reg.skill_dirs)
     try:
-        wf = validate_workflows(reg.workflows)
+        wf = validate_workflows(reg.workflows, skills)
     except ValueError as exc:
         wf = {}
         out["workflows_error"] = str(exc)
-    out["hidden"] = len(hidden_paths(load_skills(reg.skill_dirs), wf, warn=False)) if wf else 0
+    out["hidden"] = len(hidden_paths(skills, wf, warn=False)) if wf else 0
     counts = {}
     for h in R.load_hooks(reg)["hooks"]:
         counts[h.get("plugin")] = counts.get(h.get("plugin"), 0) + 1
@@ -246,7 +255,7 @@ def _run_workflow(args, reg) -> int:
         R.save_registry(reg)
         print(f"removed workflow {args.name}")
         try:
-            validate_workflows(reg.workflows)
+            validate_workflows(reg.workflows, load_skills(reg.skill_dirs))
         except ValueError as exc:
             print(f"warning: the rest of the block still does not validate: {exc}", file=sys.stderr)
         return 0

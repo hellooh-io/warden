@@ -174,6 +174,9 @@ def _repoint(reg, env, issues, run_id) -> list[str]:
                 sd = m.get("registered", {}).get("skill_dirs", [])
                 m["registered"]["skill_dirs"] = [new if _resolved(d) == old else d for d in sd]
             done.append(i["message"])
+    R.save_registry(reg)
+    if not any(i["kind"] == "repoint_hooks" for i in issues):
+        return done
     store = R.load_hooks(reg, strict=True)
     changed = False
     for i in issues:
@@ -183,7 +186,6 @@ def _repoint(reg, env, issues, run_id) -> list[str]:
                     h["plugin_root"] = i["new"]
                     changed = True
             done.append(i["message"])
-    R.save_registry(reg)
     if changed:
         R.save_hooks(reg, H.sync_hooks(env, store, None, run_id))  # touches only warden's own copies
     return done
@@ -254,10 +256,13 @@ def apply_group(group, reg, env, issues, run_id) -> list[str]:
                 M.apply_migration(env, reg, plan, pid, "")
                 done.append(f"fully migrated {', '.join(plan.disable_plugins)} (restore with: warden restore --id {pid})")
             kept = [k for k in keys if k not in plan.disable_plugins]
-            if kept:  # refused: record them as skills-only, so they stop showing as leftovers
-                reg.skills_only_plugins.extend(k for k in kept if k not in reg.skills_only_plugins)
-                R.save_registry(reg)
-                done.append(f"recorded as skills-only (plugin stays enabled): {', '.join(kept)}")
+            if kept:  # refused: record them as skills-only, in a restorable run
+                sid = f"{run_id}k"
+                keep = M.plan_migration(env, reg, {"mcp": [], "plugins": [], "personal_skills": [],
+                                                   "plugins_skills_only": kept})
+                M.apply_migration(env, reg, keep, sid, "")
+                done.append(f"recorded as skills-only (plugin stays enabled): {', '.join(kept)} "
+                            f"(undo with: warden restore --id {sid})")
     elif group == "backups":
         drop = {i["id"] for i in mine if i["kind"] == "old_manifest"}
         keep = [m for m in reg.migrations if m.get("id") not in drop]
