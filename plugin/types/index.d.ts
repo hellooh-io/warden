@@ -55,6 +55,11 @@ export type Warden = {
   setSteps: (input: { workflow: string; steps: string[] }) => Promise<WardenOutcome>
   /** Shows a skill in the / menu, hides it, or (null) goes back to the default. */
   menu: (input: { ref: string; show: boolean | null }) => Promise<WardenOutcome>
+  /**
+   * Writes `user-invocable: false` into each hidden skill's SKILL.md (and removes warden's own line from a
+   * shown one), so Claude Code's / menu leaves it out. Run at session start, since a plugin update rewrites its files.
+   */
+  applyMenu: (input: Record<string, never>) => Promise<WardenOutcome>
   /** Makes a workflow a router (runs one of its steps) or a sequence (runs them in order). */
   setKind: (input: { workflow: string; kind: 'router' | 'sequence' }) => Promise<WardenOutcome>
   /** Workflows the skills imply (a skill whose SKILL.md names others), with `recommended` on the routers. */

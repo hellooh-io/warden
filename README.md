@@ -649,8 +649,12 @@ the workflow itself loads (`/team:scoping`, say), a `skill.prompt` hook
 appends its steps with their descriptions and tells Claude to load each by name
 with the Skill tool, so the workflow runs as before.
 
-**Skills** tab: one switch per skill, whether it shows in the `/` menu (a
-`command.describe` hook). A workflow's step is hidden by default; any skill can
+**Skills** tab: one switch per skill, whether it shows in the `/` menu. warden
+writes `user-invocable: false` (with a `# warden` marker) into a hidden skill's
+SKILL.md, which Claude Code honours while still letting Claude load the skill,
+and removes only its own line when the skill shows again. Plugin updates rewrite
+those files, so the mod reapplies it at each session start (`warden menu
+apply`); a `command.describe` hook also hides them meanwhile. A workflow's step is hidden by default; any skill can
 be set either way (`warden menu show|hide|reset <plugin:name>`).
 
 **Settings** tab: the workflows warden finds in your skills (`warden workflow

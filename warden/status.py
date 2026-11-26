@@ -90,7 +90,7 @@ def status(reg, cenv) -> dict[str, Any]:
                       "ref": f"{bare}:{s['name']}" if bare else s["name"],
                       "state": "hidden" if s["path"] in hidden else "warden",
                       "auto_start": s["name"] in auto or (bare is not None and f"{bare}:{s['name']}" in auto),
-                      "description": s["description"],
+                      "description": s["description"], "path": s["path"],
                       "migration": None if plugin else _migration_for(reg, "skill", s["name"])})
 
     for s in native_plugin_skills:
@@ -99,11 +99,12 @@ def status(reg, cenv) -> dict[str, Any]:
             continue
         items.append({"kind": "skill", "name": s["name"], "plugin": key,
                       "ref": f"{key.split('@')[0]}:{s['name']}", "state": "native",
-                      "auto_start": False, "description": _description(s["skill_md"]), "migration": None})
+                      "auto_start": False, "description": _description(s["skill_md"]), "migration": None,
+                      "path": s["skill_md"]})
     for s in cenv.discover_personal_skills():
         items.append({"kind": "skill", "name": s["name"], "plugin": None, "ref": s["name"],
                       "state": "native", "auto_start": False, "description": _description(s["skill_md"]),
-                      "migration": None})
+                      "migration": None, "path": s["skill_md"]})
 
     native_mcp = cenv.discover_mcp_servers()
     for name in sorted(set(native_mcp) | set(reg.mcp_servers)):

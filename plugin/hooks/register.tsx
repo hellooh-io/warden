@@ -145,6 +145,10 @@ function makeWarden(run: Run): Warden {
         [steps.length ? ['workflow', 'set', workflow, ...steps] : ['workflow', 'remove', workflow]],
         steps.length ? `${bare(workflow)}: ${steps.length} step${steps.length === 1 ? '' : 's'}, kept out of context` : `${bare(workflow)} is no longer a workflow`,
       ),
+    applyMenu: async () => {
+      const r = await run(['menu', 'apply'])
+      return { ok: r.ok, message: r.out.trim().split('\n').pop() ?? '' }
+    },
     setKind: async ({ workflow, kind }) =>
       apply([['workflow', 'kind', workflow, kind]], `${bare(workflow)}: ${kind === 'router' ? 'runs one of its steps' : 'runs its steps in order'}`),
     menu: async ({ ref, show }) =>
@@ -205,6 +209,11 @@ export const register: Register = (on, options) => {
     await $.command.register({ name: 'warden', description: 'Choose where each plugin, skill and MCP server is exposed' })
     // Load the listing once, then have the / menu ask again, so hidden steps leave it at once.
     void $.warden.status({}).then(() => $.ui.invalidate('command.describe')).catch(() => undefined)
+    // Reapply the skills' own `user-invocable: false` (a plugin update rewrites them); say so only when it changed files.
+    void $.warden
+      .applyMenu({})
+      .then(r => r.ok && !r.message.includes('updated 0') && $.ui.toast(`warden ${r.message}`))
+      .catch(() => undefined)
     return next(e)
   })
 

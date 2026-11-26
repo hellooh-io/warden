@@ -24,7 +24,8 @@ def build_parser():
     s = sub.add_parser("add-skill"); s.add_argument("path")
     sub.add_parser("list")
     mn = sub.add_parser("menu", help="whether skills show in Claude Code's / menu (the warden mod applies it)")
-    mn.add_argument("action", choices=["show", "hide", "reset"]); mn.add_argument("names", nargs="+", help="plugin:name or a bare name")
+    mn.add_argument("action", choices=["show", "hide", "reset", "apply"])
+    mn.add_argument("names", nargs="*", help="plugin:name or a bare name (none for apply)")
     sub.add_parser("status", help="JSON: every plugin, skill and MCP server, and where it is exposed")
     for verb, about in (("hide", "keep skills out of search and route (use_skill still loads them)"),
                         ("unhide", "show hidden skills in search and route again")):
@@ -164,13 +165,16 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     if cmd == "workflow":
         return _run_workflow(args, reg, cenv)
     if cmd == "menu":
+        if args.action == "apply":
+            return _apply_menu(reg, cenv, quiet=False)
         for n in args.names:
             if args.action == "reset":
                 reg.menu.pop(n, None)
             else:
                 reg.menu[n] = args.action == "show"
         R.save_registry(reg)
-        print(f"menu: {', '.join(f'{k}={v}' for k, v in reg.menu.items()) or '(defaults)'}"); return 0
+        print(f"menu: {', '.join(f'{k}={v}' for k, v in reg.menu.items()) or '(defaults)'}")
+        return _apply_menu(reg, cenv)
     if cmd == "status":
         from .status import status
         print(json.dumps(status(reg, cenv), indent=2)); return 0
@@ -225,6 +229,16 @@ def _run_claude_side(cmd, args, reg, cenv, now) -> int:
     run_id, ts = now()
     man = M.apply_migration(cenv, reg, plan, run_id, ts)
     print(f"migrated (id={man['id']}). Restart Claude Code to apply. Restore with: warden restore --id {man['id']}")
+    return 0
+
+
+def _apply_menu(reg, cenv, quiet=True) -> int:
+    """Writes or removes warden's `user-invocable: false` line in each skill's SKILL.md to match its menu state."""
+    from .menu import apply
+    from .status import status
+    changed = apply(status(reg, cenv)["items"])
+    if changed or not quiet:
+        print(f"/ menu: updated {len(changed)} skill file{'' if len(changed) == 1 else 's'}; run /reload-plugins to apply")
     return 0
 
 
@@ -293,7 +307,8 @@ def _run_workflow(args, reg, cenv=None) -> int:
         except ValueError as exc:
             print(f"warden: {exc}", file=sys.stderr); return 2
         R.save_registry(reg)
-        print(f"workflow {args.name}: {', '.join(reg.workflows[args.name])}"); return 0
+        print(f"workflow {args.name}: {', '.join(reg.workflows[args.name])}")
+        return _apply_menu(reg, cenv or ClaudeEnv(None))
     if sub == "remove":
         # Never validates the old block first, so it can fix a hand-edited bad one.
         if args.name not in current:
@@ -301,6 +316,7 @@ def _run_workflow(args, reg, cenv=None) -> int:
         reg.workflows = {k: v for k, v in current.items() if k != args.name}
         R.save_registry(reg)
         print(f"removed workflow {args.name}")
+        _apply_menu(reg, cenv or ClaudeEnv(None))
         try:
             validate_workflows(reg.workflows, load_skills(reg.skill_dirs))
         except ValueError as exc:

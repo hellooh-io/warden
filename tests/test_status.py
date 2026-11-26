@@ -87,6 +87,15 @@ class StatusTests(unittest.TestCase):
         meta = _parse_frontmatter("---\nname: a\ndescription: >\n  Whole-repo audit.\n  Ranked.\n---\nBody")
         self.assertEqual(meta["description"], "Whole-repo audit. Ranked.")
 
+    def test_menu_writes_and_removes_its_own_line(self):
+        md = next((self.home / ".claude" / "plugins" / "cache" / "example-market" / "alpha" / "abc123").glob("skills/alpha/SKILL.md"))
+        self.assertEqual(_run(["workflow", "set", "myskill", "alpha:alpha"], self.env, self.home)[0], 0)
+        self.assertIn("user-invocable: false  # warden", md.read_text())
+        self.assertTrue(md.read_text().endswith("---\nBody"))
+        self.assertEqual(_run(["menu", "show", "alpha:alpha"], self.env, self.home)[0], 0)
+        self.assertNotIn("user-invocable", md.read_text())
+        self.assertEqual(md.read_text(), "---\nname: alpha\ndescription: does alpha things\n---\nBody")
+
     def test_hide_refuses_an_unknown_skill(self):
         self.assertEqual(_run(["hide", "nope"], self.env, self.home)[0], 2)
 
