@@ -219,7 +219,9 @@ def _fit_head(agent: Any, questions: dict[str, Any]) -> dict[str, Any]:
             if v and cost[k] > cap:
                 keep = cap - 1  # tokens of " label: desc" this option may keep
                 head_chars = len(f" {k}: ")
-                end = enc[k][keep - 1][1] - head_chars if keep > 0 else 0
+                # Start of the first dropped token: byte-fallback pieces of one character share
+                # its whole span, so the end of the last kept one could keep the character.
+                end = enc[k][keep][0] - head_chars
                 trimmed[k] = v[:max(0, end)].rstrip()
         if trimmed == crit:
             break  # labels alone overrun the head: laya will cut, nothing left to trim

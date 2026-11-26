@@ -57,6 +57,7 @@ def _long_entries(n):
 def _dense_entries(n, kind):
     # Text that packs far more tokens per character than the English the char budget was measured on.
     desc = {"cjk": "网页抓取工具会渲染客户端脚本应用并返回包含链接表格标题和元数据的干净文本内容供后续处理使用。",
+            "emoji": "🔧🌐📄🧭🔍🚀📦🧪🔒🧩🛠️📊🗂️🧱🔗🧵🪛🧲📡🧬",
             "code": "fn(x:Dict[str,List[int]])->{k:v**2 for k,v in x.items() if v%3==0}&&!y||z[::-1]#;"}[kind]
     return [{"type": "tool", "server": "srv", "name": f"t{i}", "description": desc * 3} for i in range(n)]
 
@@ -189,14 +190,17 @@ class RealLayaTests(unittest.TestCase):
 
     def test_dense_options_are_shaped_to_fit(self):
         agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
-        for kind in ("cjk", "code"):
-            _, q = semantic.laya_prompt("a task", _dense_entries(8, kind))
-            self.assertIsNotNone(self._stats(agent, q)["tokens_per_option"], kind)  # the char budget alone cuts
-            fitted = semantic._fit_head(agent, q)
-            self.assertEqual(self._stats(agent, fitted),
-                             {"options": 8, "options_distinct": 8, "tokens_per_option": None}, kind)
-            self.assertEqual(list(fitted["tool"]["criteria"]), list(q["tool"]["criteria"]))
-            self.assertTrue(all(fitted["tool"]["criteria"].values()), kind)  # trimmed, not emptied
+        cut = 0
+        for kind in ("cjk", "emoji", "code"):
+            for n in range(2, 9):
+                _, q = semantic.laya_prompt("a task", _dense_entries(n, kind))
+                cut += self._stats(agent, q)["tokens_per_option"] is not None  # the char budget alone cuts
+                fitted = semantic._fit_head(agent, q)
+                self.assertEqual(self._stats(agent, fitted),
+                                 {"options": n, "options_distinct": n, "tokens_per_option": None}, (kind, n))
+                self.assertEqual(list(fitted["tool"]["criteria"]), list(q["tool"]["criteria"]))
+                self.assertTrue(all(fitted["tool"]["criteria"].values()), (kind, n))  # trimmed, not emptied
+        self.assertGreater(cut, 3)  # the cases really exercise the trimming
 
     def test_labels_that_overrun_alone_still_return(self):
         agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
