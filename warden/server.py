@@ -17,6 +17,7 @@ from . import autostart as _autostart
 from . import migrate as _M
 from . import registry as _R
 from . import routing as _routing
+from . import visibility as _V
 from .engines import merge_engine
 from .catalog import build_tool_catalog, load_skills
 from .claude_env import ClaudeEnv as _ClaudeEnv
@@ -110,6 +111,18 @@ def apply_startup_instructions() -> None:
     mcp._lowlevel_server.instructions = _startup_instructions()
 
 
+def _workflows(reg=None) -> dict:
+    """The registry's workflows block, read on every call so a CLI edit applies at once.
+    A block that does not validate (or a registry that will not load) means no hiding:
+    warn, and never stop the server."""
+    try:
+        reg = _R.load_registry() if reg is None else reg
+        return _V.validate_workflows(reg.workflows)
+    except Exception as exc:
+        _V._note(f"workflows ignored ({exc}); fix it with `warden workflow set` or `warden workflow remove`.")
+        return {}
+
+
 @mcp.tool()
 def search(query: str, limit: int = 5) -> list[dict[str, Any]]:
     """Search available MCP tools and Skills by name, description, or regex.
@@ -118,7 +131,7 @@ def search(query: str, limit: int = 5) -> list[dict[str, Any]]:
     "skill"). Use `call_tool` on a "tool" match or `use_skill` on a "skill"
     match to actually invoke it.
     """
-    return search_catalog(CATALOG, query, limit)
+    return search_catalog(_V.visible(CATALOG, _workflows()), query, limit)
 
 
 @mcp.tool()
@@ -134,11 +147,18 @@ async def call_tool(server: str, name: str, arguments: dict[str, Any] | None = N
 
 @mcp.tool()
 def use_skill(name: str) -> str:
-    """Load the full instructions for a Skill found via `search`."""
-    for skill in SKILLS:
-        if skill["name"] == name:
-            return skill["content"]
-    raise ValueError(f"Unknown skill: {name}")
+    """Load the full instructions for a Skill found via `search`, or a step a
+    workflow names (`name` or `plugin:name`). A workflow's result lists its hidden steps."""
+    hits = _V.matches_for(SKILLS, name)
+    if not hits:
+        raise ValueError(f"Unknown skill: {name}")
+    content = hits[0]["content"]
+    children = _V.children_of(name, _workflows(), SKILLS)
+    if children:
+        lines = ["", "---", "This workflow uses (hidden from search; load with use_skill):"]
+        lines += [f"- {c['name']}: {_V.first_sentence(c.get('description', ''))}".rstrip(": ") for c in children]
+        content = content.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
+    return content
 
 
 @mcp.tool()
@@ -156,7 +176,7 @@ def route(task: str, context: dict[str, Any] | None = None,
     """
     reg = _R.load_registry()
     routing = _routing.load_routing(reg)
-    return _routing.plan_route(CATALOG, task, context, routing, mode)
+    return _routing.plan_route(_V.visible(CATALOG, _workflows(reg)), task, context, routing, mode)
 
 
 async def _rebuild_catalog() -> None:
@@ -177,7 +197,8 @@ def _sync_config_from(reg) -> None:
 @mcp.tool()
 async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     """Manage the warden registry. Actions: list, register_mcp, register_skill,
-    unregister, migrate, restore, get_routing, set_routing, set_auto_start.
+    unregister, migrate, restore, get_routing, set_routing, set_auto_start,
+    set_workflows.
     `params` carries the action's arguments."""
     params = params or {}
     reg = _R.load_registry()
@@ -212,6 +233,12 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         if dropped:
             out["dropped"] = dropped  # stored engine keys that no longer applied
         return out
+    if action == "set_workflows":
+        # Replaces the whole block. No catalog rebuild and no CONFIG update:
+        # search and route read the registry's workflows on every call.
+        reg.workflows = _V.validate_workflows(params.get("workflows"))
+        _R.save_registry(reg)
+        return {"workflows": reg.workflows}
     if action == "register_mcp":
         _R.add_mcp_server(reg, params["name"], params["command"], params.get("args"), params.get("env"))
         _R.save_registry(reg); _sync_config_from(reg); await _rebuild_catalog()

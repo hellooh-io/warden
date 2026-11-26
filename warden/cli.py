@@ -32,6 +32,13 @@ def build_parser():
     it.add_argument("--print", dest="print_only", action="store_true", help="Print the block and exit.")
     it.add_argument("--yes", action="store_true", help="Do not prompt; use --scope/--file (non-interactive).")
 
+    wf = sub.add_parser("workflow", help="hide a workflow's steps from search and route")
+    wfsub = wf.add_subparsers(dest="workflow_cmd")
+    ws = wfsub.add_parser("set", help="set a workflow's child skills (replaces its list)")
+    ws.add_argument("name"); ws.add_argument("children", nargs="+")
+    wr = wfsub.add_parser("remove", help="remove a workflow; its children show again")
+    wr.add_argument("name")
+
     asc = sub.add_parser("auto-start")
     ascsub = asc.add_subparsers(dest="auto_start_cmd")
     ascsub.add_parser("list")
@@ -128,7 +135,9 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     if cmd == "add-skill":
         R.add_skill_dir(reg, args.path); R.save_registry(reg); print(f"registered skill dir: {args.path}"); return 0
     if cmd == "list":
-        print(json.dumps(R.summary(reg), indent=2)); return 0
+        print(json.dumps(_listing(reg), indent=2)); return 0
+    if cmd == "workflow":
+        return _run_workflow(args, reg)
     if cmd == "migrate":
         targets = {"mcp": "all" if args.all else args.mcp,
                    "plugins": "all" if args.all else args.plugins,
@@ -159,6 +168,52 @@ def _dedupe(seq):
         if x not in seen:
             seen.add(x); out.append(x)
     return out
+
+def _listing(reg) -> dict:
+    """`warden list`: the registry summary, the hidden-skill count and managed hooks per plugin."""
+    from .catalog import load_skills
+    from .visibility import hidden_paths, validate_workflows
+    out = R.summary(reg)
+    try:
+        wf = validate_workflows(reg.workflows)
+    except ValueError as exc:
+        wf = {}
+        out["workflows_error"] = str(exc)
+    out["hidden"] = len(hidden_paths(load_skills(reg.skill_dirs), wf, warn=False)) if wf else 0
+    counts = {}
+    for h in R.load_hooks(reg)["hooks"]:
+        counts[h.get("plugin")] = counts.get(h.get("plugin"), 0) + 1
+    out["managed_hooks"] = counts
+    return out
+
+
+def _run_workflow(args, reg) -> int:
+    from .visibility import validate_workflows
+    sub = args.workflow_cmd
+    if sub is None:
+        print("usage: warden workflow {set,remove}", file=sys.stderr); return 2
+    current = reg.workflows if isinstance(reg.workflows, dict) else {}
+    if sub == "set":
+        try:
+            reg.workflows = validate_workflows({**current, args.name: args.children})
+        except ValueError as exc:
+            print(f"warden: {exc}", file=sys.stderr); return 2
+        R.save_registry(reg)
+        print(f"workflow {args.name}: {', '.join(reg.workflows[args.name])}"); return 0
+    if sub == "remove":
+        # Never validates the old block first, so it can fix a hand-edited bad one.
+        if args.name not in current:
+            print(f"warden: no workflow named {args.name}", file=sys.stderr); return 2
+        reg.workflows = {k: v for k, v in current.items() if k != args.name}
+        R.save_registry(reg)
+        print(f"removed workflow {args.name}")
+        try:
+            validate_workflows(reg.workflows)
+        except ValueError as exc:
+            print(f"warning: the rest of the block still does not validate: {exc}", file=sys.stderr)
+        return 0
+    return 2
+
 
 def _run_auto_start(args, reg) -> int:
     sub = args.auto_start_cmd
