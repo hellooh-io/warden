@@ -67,6 +67,8 @@ def capability_block() -> str:
         "   the candidates to a small, cheap subagent and call the tool it picks.\n"
         "2. Or call `search` to find a capability by keyword.\n"
         "3. Then call `call_tool` or `use_skill` on the result.\n"
+        "4. A workflow result may list hidden steps, and a Skill-tool name may be\n"
+        "   unavailable: load either by name with `use_skill`, don't search for it.\n"
         f"{END}"
     )
 

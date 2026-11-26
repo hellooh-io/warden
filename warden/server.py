@@ -170,9 +170,9 @@ def route(task: str, context: dict[str, Any] | None = None,
     invoke the pick yourself via `call_tool` or `use_skill`. `context` is optional
     light file metadata (`file_path` / `extension`, references only); `mode`
     overrides the configured auto/ask default for this call. `chosen` may be null:
-    then pick one of the `candidates`, if any, or call `search`; when the result has a
-    `delegate` instruction, give the task and the candidates to a small, cheap
-    subagent and call the tool it picks.
+    then pick one of the `candidates`, if any, or call `search`. With assisted
+    picking on (a beta), the result may have a `delegate` instruction: give the task
+    and the candidates to a small, cheap subagent and call the tool it picks.
     """
     reg = _R.load_registry()
     routing = _routing.load_routing(reg)

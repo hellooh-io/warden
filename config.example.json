@@ -3,11 +3,23 @@
   "mcp_servers": {
     "github": {
       "command": "npx",
-      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-github"
+      ],
       "env": {}
     }
   },
   "skill_dirs": [
     "./skills"
-  ]
+  ],
+  "workflows": {
+    "deploy": [
+      "build",
+      "ship"
+    ],
+    "ship": [
+      "notify"
+    ]
+  }
 }

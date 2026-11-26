@@ -159,8 +159,12 @@ subcommand is `serve`.
 | `warden init [--scope user\|project\|local] [--file CLAUDE.md\|AGENTS.md\|GEMINI.md] [--remove] [--print] [--yes]` | Writes the warden capability block into your agent-instruction file, so the agent calls `route` first. It asks for the scope and the file. Add `--yes` for a non-interactive run. |
 | `warden add-mcp <name> --command <cmd> [--args ...] [--env K=V ...]` | Adds an MCP server to the registry. |
 | `warden add-skill <path>` | Adds a Skill directory to the registry. warden reads its `SKILL.md` files. |
-| `warden list` | Prints the registry as JSON. It shows the MCP servers, the skill directories, and the migration ids. |
-| `warden migrate [--all] [--mcp ...] [--plugins ...] [--skills ...] [--apply] [--home <dir>]` | Moves MCP servers and Skills out of Claude Code. This is a dry run. Add `--apply` to make the changes. Add `--home <dir>` to use a different Claude home for a test. |
+| `warden list` | Prints the registry as JSON. It shows the MCP servers, the skill directories, the migration ids, the workflows and the hidden-skill count, the skills-only plugins, and the managed hooks for each plugin. |
+| `warden migrate [--all] [--mcp ...] [--plugins ...] [--skills ...] [--apply] [--home <dir>]` | Moves MCP servers and Skills out of Claude Code. This is a dry run. Add `--apply` to make the changes. Add `--home <dir>` to use a different Claude home for a test. A plugin moves fully only when warden carries everything it ships; refer to [Migration from Claude Code](#migration-from-claude-code). |
+| `warden migrate --plugins <key...> --skills-only [--apply]` | Registers the plugins' skills in warden and keeps the plugins enabled. This does not cut Claude Code's own context: it gives warden's `search` and workflow hiding over those skills, and the plugins' commands, agents and other entry points keep working. |
+| `warden workflow set <name> <child...>` / `warden workflow remove <name>` | Sets a workflow's child skills, or removes the workflow. The children are hidden from `search` and `route` and still load by name. Refer to [Workflows and hidden internals](#workflows-and-hidden-internals). |
+| `warden import [--home <dir>]` | An interactive wizard: it moves plugins and personal skills in (one migration run), suggests workflow groups, then offers cleanup. It writes nothing before you confirm. |
+| `warden cleanup [--apply] [--yes] [--keep N] [--home <dir>]` | Reports stale entries, duplicates, native leftovers and old backups (a dry run). `--apply` asks once per group; `--yes` does not ask. `--keep N` (default 5) keeps the N newest migrations restorable. |
 | `warden restore --id <migration-id> [--home <dir>]` | Reverses a migration. It puts back the changes in Claude. Add `--home <dir>` for a test home. |
 | `warden routing show` | Prints the routing configuration as JSON. |
 | `warden routing set-mode <auto\|ask>` | Sets the default routing mode. |
@@ -190,13 +194,16 @@ through MCP. The agent can set up warden or change it, and the agent does
 not restart the server. After each change, warden makes the internal
 catalog again. Therefore `search` shows the change immediately. The actions are:
 
-- `list` — returns `{mcp_servers, skill_dirs, migrations}`.
+- `list` — returns `{mcp_servers, skill_dirs, migrations, auto_start,
+  workflows, skills_only_plugins}`.
 - `register_mcp` — `params: {name, command, args?, env?}`.
 - `register_skill` — `params: {path}`.
 - `unregister` — `params: {kind: "mcp"|"skill", name}`.
-- `migrate` — `params: {targets: {mcp, plugins, personal_skills}, apply?}`. This
-  is a dry run and returns the plan. Set `apply` to true to make the changes.
-  Each target is an array of names or keys, or the text `"all"`.
+- `migrate` — `params: {targets: {mcp, plugins, personal_skills,
+  plugins_skills_only?}, apply?}`. This is a dry run and returns the plan. Set
+  `apply` to true to make the changes. Each target is an array of names or
+  keys, or the text `"all"`. `plugins_skills_only` registers those plugins'
+  skills and keeps the plugins enabled.
 - `restore` — `params: {id}`.
 - `get_routing` — returns the routing configuration.
 - `set_routing` — `params: {mode?, assist?, priority_order?, exclude?, rules?,
@@ -212,6 +219,13 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
   [Always-on Skills](#always-on-skills-auto_start).
+- `set_workflows` — `params: {workflows}`. It replaces the whole workflows
+  block after it validates it (a cycle is rejected). `search` and `route` read
+  the block on every call, so it applies at once. Refer to
+  [Workflows and hidden internals](#workflows-and-hidden-internals).
+
+There is no `cleanup` action: cleanup deletes files and edits Claude settings,
+so it stays in the CLI.
 
 ## Routing
 
@@ -566,6 +580,36 @@ warden routing assist on       # the beta switch: route() uses no engine while i
 `warden engine list` and `warden engine eval` then include it. An engine that
 lists the same entry twice keeps only the first.
 
+## Workflows and hidden internals
+
+A workflow is a skill whose instructions load other skills as its steps. List
+the steps in the registry, and `search` and `route` show only the workflow:
+
+```json
+{ "workflows": { "deploy": ["build", "ship"], "ship": ["notify"] } }
+```
+
+```bash
+warden workflow set deploy build ship
+warden workflow set ship notify
+warden workflow remove ship         # notify shows again
+```
+
+- A skill listed as any workflow's child is hidden. Workflows nest: here
+  `ship` is hidden, and so is `notify` under it. Only `deploy` shows.
+- Hidden is not removed. `use_skill` loads a hidden step by name, so the
+  workflow still runs when its instructions say "now load `build`". When you
+  load a workflow, `use_skill` appends its direct steps and the first sentence
+  of each description, one level per load.
+- Names are skill names, as `search` reports them. `plugin:name` picks one
+  plugin's skill when two share a name; a bare name with several matches hides
+  the first (the one `use_skill` loads) and warns. MCP tools are never hidden.
+- This is not `routing.exclude`. `exclude` means "never pick in `route`" and
+  leaves `search` alone; a workflow child is gone from both and still loads.
+- A cycle is rejected when you set the block. If a hand edit leaves a bad
+  block, warden warns and hides nothing, and `warden workflow remove` still
+  works on it.
+
 ## Always-on Skills (auto_start)
 
 Most Skills stay hidden until `search` surfaces them. This keeps the context
@@ -608,8 +652,16 @@ Claude Code loads each MCP tool and Skill into the context at start. The
   warden removes the server from `~/.claude.json` (the user scope or the
   project scope).
 - **Plugins** — warden adds the Skills directory of the plugin to the
-  registry. warden disables the plugin in `~/.claude/settings.json`. This
-  action disables all the functions of that plugin. Look at the dry run first.
+  registry. warden disables the plugin in `~/.claude/settings.json`, and
+  copies its hooks into your settings (see [Managed hooks](#managed-hooks)).
+  Disabling a plugin turns off all of it, so warden moves a plugin fully only
+  when it carries everything the plugin ships: its skills (the default
+  `skills/` directory) and its hooks. A plugin with commands, agents, MCP or
+  LSP servers, a status line, output styles, themes, monitors, `bin/`,
+  `userConfig`, dependencies, a plugin that another plugin depends on, a
+  plugin a project's settings enable, or anything warden does not recognize is
+  refused, and the dry run names why. Move such a plugin with `--skills-only`,
+  or keep it native. There is no `--force`.
 - **Personal skills** — warden moves the directory
   `~/.claude/skills/<name>` into a warden directory. warden adds that
   directory to the registry.
@@ -632,6 +684,36 @@ a migration and its `restore`. Your real configuration does not change.
 warden migrate --all --apply --home /tmp/fake-claude
 warden restore --id <id> --home /tmp/fake-claude
 ```
+
+`warden import` walks through the same choices interactively, and `warden
+cleanup` keeps the registry and Claude Code in sync afterwards. Its report also
+covers a registry check: skill directories that are gone, workflow and
+auto_start names that no skill provides, plugin directories and hook roots to
+repoint after a plugin update, duplicate skill names, personal skills still in
+`~/.claude/skills`, and backups no migration needs.
+
+### Managed hooks
+
+A fully migrated plugin is disabled, and a disabled plugin's hooks stop. So
+warden keeps the plugin's hooks in `hooks.json`, next to `config.json`, and
+copies each one into `~/.claude/settings.json`. Claude Code runs the copies
+natively, with its own matchers and rules.
+
+- **What moves:** every hook of a fully migrated plugin, of any type.
+- **What never moves:** hooks of skills-only or native plugins (they keep
+  running from the plugin), and any entry you wrote yourself. warden removes
+  only the exact copies it last wrote.
+- **How copies are rewritten:** `${CLAUDE_PLUGIN_ROOT}` and
+  `${CLAUDE_PLUGIN_DATA}` are filled in with the plugin's directory and its
+  data directory (`~/.claude/plugins/data/<id>`), because settings hooks do not
+  get them. A `command` hook also starts with `export CLAUDE_PLUGIN_ROOT=...
+  CLAUDE_PLUGIN_DATA=...;`, so scripts that read the environment still work.
+  On Windows only the path filling applies.
+- **Restore** removes a run's copies. **Cleanup** repoints them after a plugin
+  update.
+- Claude Code runs identical handlers once across settings files. If you
+  already have a handler identical to a copy in another settings file, it now
+  runs once where it ran twice before.
 
 > **Restart Claude Code.** Claude Code reads `~/.claude.json` and
 > `~/.claude/settings.json` at start. Therefore the changes to the MCP servers
@@ -678,6 +760,8 @@ that a capability is not available, use warden first:
    the candidates to a small, cheap subagent and call the tool it picks.
 2. Or call `search` to find a capability by keyword.
 3. Then call `call_tool` or `use_skill` on the result.
+4. A workflow result may list hidden steps, and a Skill-tool name may be
+   unavailable: load either by name with `use_skill`, don't search for it.
 ```
 
 ## Tests

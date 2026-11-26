@@ -6,6 +6,21 @@ this goal. This document changes over time. Open an issue to propose a change.
 
 ## Shipped
 
+- Unreleased — workflow visibility (plan: `plans/workflow-visibility.md`).
+  Move only what warden will not break.
+  - Workflows: a registry map from a wrapper skill to its children. `search`
+    and `route` show only the wrapper. Hidden children still load by name.
+  - Managed hooks: warden copies each migrated plugin's hooks into Claude
+    Code settings, with the plugin paths filled in, so disabling a plugin keeps
+    its hooks. Claude Code runs them as usual.
+  - A plugin moves fully only if warden carries all of it (skills and hooks).
+    Plugins with commands, agents, or other features move skills-only or stay
+    native.
+  - The `warden import` wizard: migrate per plugin, suggest workflow groups,
+    then run cleanup.
+  - The `warden cleanup` command: stale entries, duplicates, native leftovers,
+    and old backups. Its report also covers the registry check planned for
+    `warden doctor`.
 - Unreleased — assisted picking is a beta you can turn on (`routing.assist`,
   `warden routing assist on|off`, or `admin` `set_routing`). It is off by
   default: `route` then ranks with `fuzzy`, the word-overlap scorer, and never
@@ -59,22 +74,6 @@ this goal. This document changes over time. Open an issue to propose a change.
 
 ## Now (0.2.x — make the current features strong)
 
-- Workflow visibility (plan: `plans/workflow-visibility.md`). Move only what
-  warden will not break.
-  - Workflows: a registry map from a wrapper skill to its children. `search`
-    and `route` show only the wrapper. Hidden children still load by name.
-  - Managed hooks: warden copies each migrated plugin's hooks into Claude
-    Code settings, with the plugin paths filled in, so disabling a plugin keeps
-    its hooks. Claude Code runs them as usual.
-  - A plugin moves fully only if warden carries all of it (skills and hooks).
-    Plugins with commands, agents, or other features move skills-only or stay
-    native.
-  - The `warden import` wizard: migrate per plugin, suggest workflow groups,
-    then run cleanup.
-  - The `warden cleanup` command: stale entries, duplicates, native leftovers,
-    and old backups. Its report also covers the registry check planned for
-    `warden doctor`.
-
 - Add more tests for the edge cases in `migrate` and `restore`. Test a partial
   failure and its rollback. Test mixed selections. Test a second run for
   idempotency.
@@ -92,8 +91,8 @@ this goal. This document changes over time. Open an issue to propose a change.
 - Add a `warden status` command. Give the `list` command more output.
 - Improve the `migrate` output. Show a dry-run difference by plugin. Show each
   item that `--apply` disables.
-- Add a `warden doctor` command. It checks the registry. It checks that
-  the MCP servers respond.
+- Add a `warden doctor` command that checks that the MCP servers respond. The
+  registry check it planned is in the `warden cleanup` report.
 - Reuse a connection in `call_tool` when a downstream server gets many calls.
   The current code opens one connection for each call.
 - Add an opt-in auto-execute for `route`. Today `route` returns the pick and the
