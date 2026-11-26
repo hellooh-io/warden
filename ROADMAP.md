@@ -56,6 +56,19 @@ this goal. This document changes over time. Open an issue to propose a change.
 
 ## Now (0.2.x — make the current features strong)
 
+- Workflow visibility (plan: `plans/workflow-visibility.md`). Move only what
+  warden will not break.
+  - Workflows: a registry map from a wrapper skill to its children. `search`
+    and `route` show only the wrapper. Hidden children still load by name.
+  - Hook router: one `warden hook <Event>` entry in Claude Code settings runs
+    the hooks of each migrated plugin, so disabling a plugin keeps its hooks.
+  - Skills-only plugin migration for plugins that ship commands, agents, or
+    other features that warden cannot carry.
+  - The `warden import` wizard: migrate per plugin, suggest workflow groups,
+    then run cleanup.
+  - The `warden cleanup` command: stale entries, duplicates, native leftovers,
+    and old backups.
+
 - Add more tests for the edge cases in `migrate` and `restore`. Test a partial
   failure and its rollback. Test mixed selections. Test a second run for
   idempotency.
@@ -65,6 +78,10 @@ this goal. This document changes over time. Open an issue to propose a change.
 - Add a short video or GIF of the migration to the README.
 
 ## Next (0.2 — usability)
+
+- Workflow visibility v2, for MCP: per-server tool allowlists (block or hide
+  the tools left off the list), MCP tools as workflow children, and MCP steps
+  in `import` and `cleanup`.
 
 - Add a `warden status` command. Give the `list` command more output.
 - Improve the `migrate` output. Show a dry-run difference by plugin. Show each
