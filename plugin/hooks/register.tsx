@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register } from 'claude-code'
+import type { Elements, EngineInterface, Register } from 'claude-code'
 
 import type { Warden, WardenItem, WardenOutcome, WardenPlace, WardenStatus } from '../types'
 
@@ -166,16 +166,19 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const { Box, Text, Button } = $.ui.resolve(e)
+    const els = $.ui.resolve(e)
+    const { Box, Text, Button } = els
+    const Svg = 'Svg' in els ? (els.Svg as SvgEl) : undefined
     return (
       <Box flexDirection="column" gap={1} width={e.props.bodyColumns} paddingX={2} paddingY={1}>
-        {await wardenView($, { Box, Text, Button })}
+        {await wardenView($, { Box, Text, Button, Svg })}
       </Box>
     )
   })
 }
 
-type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button'>
+type SvgEl = Elements['desktop']['Svg']
+type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button'> & { Svg?: SvgEl }
 
 // Apple's system colors: green for a switch that is on, the translucent fills for tracks and
 // grouped backgrounds, so the pane reads right on a light or a dark theme.
@@ -185,16 +188,37 @@ const GROUP = 'rgba(120,120,128,0.10)'
 const EDGE = 'rgba(120,120,128,0.22)'
 const SELECTED = 'rgba(255,255,255,0.18)'
 
-/** An iOS-style switch drawn in text (a Button holds text alone): a knob on a green or grey track. */
-function toggle({ Text, Button }: Els, key: string, label: string, isOn: boolean, press?: () => unknown) {
+const switchSvg = (isOn: boolean, isDim: boolean) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="24" viewBox="0 0 40 24" opacity="${isDim ? 0.45 : 1}">` +
+  `<rect width="40" height="24" rx="12" fill="${isOn ? GREEN : FILL}"/>` +
+  `<circle cx="${isOn ? 28 : 12}" cy="12.6" r="10" fill="#000000" fill-opacity="0.15"/>` +
+  `<circle cx="${isOn ? 28 : 12}" cy="12" r="10" fill="#ffffff"/></svg>`
+
+/**
+ * An iOS switch. Where the surface draws SVG it is one, with a Button laid over it to take the press
+ * (a Button holds text alone); elsewhere a text track and knob.
+ */
+function toggle({ Box, Text, Button, Svg }: Els, key: string, label: string, isOn: boolean, press?: () => unknown) {
+  if (Svg)
+    return (
+      <Box key={`${key}-box`} position="relative" width={5}>
+        <Svg source={switchSvg(isOn, !press)} alt={`${label}: ${isOn ? 'on' : 'off'}`} width={40} height={24} />
+        {press && (
+          <Box position="absolute" top={0} left={0}>
+            <Button key={key} plain onPress={press}>
+              <Text color="transparent">{'     '}</Text>
+            </Button>
+          </Box>
+        )}
+      </Box>
+    )
   const face = (
-    <Text backgroundColor={isOn ? GREEN : FILL} color="#ffffff" weight="bold">
-      {isOn ? '     ● ' : ' ●     '}
+    <Text color={isOn ? 'success' : undefined} dimColor={!isOn} weight="semibold">
+      {isOn ? '[ on ]' : '[off ]'}
     </Text>
   )
   if (!press) return face
   return (
-    // No `label`: a desktop draws a Button's label in place of its children.
     <Button key={key} plain onPress={press}>
       {face}
     </Button>
