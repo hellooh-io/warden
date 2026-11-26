@@ -636,7 +636,7 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
               </Box>
               {edit}
             </Box>,
-            <Markdown key="graph" text={'```mermaid\n' + toMermaid(w, byRef) + '\n```'} />,
+            <Markdown key={`graph-${refOf(w)}`} text={'```mermaid\n' + toMermaid(w, byRef) + '\n```'} />,
           ])
         })
       )}
