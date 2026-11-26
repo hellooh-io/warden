@@ -11,13 +11,14 @@ this goal. This document changes over time. Open an issue to propose a change.
   - Done: the model2vec backend (`potion-base-32M`), `warden semantic
     download|eval`, `warden routing semantic on|off`, the near-tie
     preference, and server-qualified names (`server/name`) in routing lists.
-  - Done, not recommended: the laya backend (`warden[laya]`). Measured shovels
-    8/8 and web search 4/8 against model2vec's 8/8 and 5/8. Its prompt was
-    chosen on that same eval set, so these are tuned-on-test upper bounds, not
-    held-out numbers. It is option-order sensitive and far heavier (about
-    850 MB plus torch). Calibrated abstain is not delivered: the
-    typed-decisions checkpoint has no native abstain or out-of-distribution
-    flag, only a `min_confidence` gate with no shipped threshold.
+  - Done, not recommended: the laya backend (`warden[laya]`) on laya's
+    default vega engine (`vega-U` with the Qwen3.5-0.8B reader, about 1.84 GB
+    plus torch, both pinned). It routes on vega's calibrated `route`: review,
+    and so `chosen: null`, when it abstains at laya's default 10% risk or its
+    conformal set (alpha 0.10) holds more than one option. `unbound` is
+    reported, not routed on. Measured zero-shot, untuned: shovels 4/8 with 4
+    abstains, web search 0/8 with 7 abstains and 1 wrong pick, against
+    model2vec's 8/8 and 5/8.
   - Done: per-tool description normalization (`routing.descriptions`, set
     with `warden routing describe` or `admin` `set_routing`). A measured
     example on the web catalog took model2vec from 5/8 to 8/8.
@@ -70,6 +71,12 @@ this goal. This document changes over time. Open an issue to propose a change.
 - Handle a name conflict when two downstream servers have a tool with the same
   name. Routing lists already accept `server/name`.
 - Publish the package to PyPI. Give a one-line install.
+- System 1 decision backends considered, not built: an Ollama decision backend
+  (local, out of process) for models such as nimble (Bespoke-Nimble-9B, 9.5 GB,
+  installed locally), clef (Cloudflare, 27B, 17 GB, installed),
+  pplx-decider-flash (Perplexity 4B, 4.6 GB+), d3 (3.1 GB+), and autotrust-jev
+  (8 GB+); and laya's classic encoder checkpoints (`convaiinnovations/laya`,
+  `laya-multilingual`) as smaller in-process options.
 
 ## Not in scope
 

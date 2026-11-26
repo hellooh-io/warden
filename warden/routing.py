@@ -350,9 +350,10 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
 
         ranked = rank(task, [e for e in catalog if not _matches(excluded, e)], **kwargs)
         abstain = getattr(ranked, "abstain", None)
+        decided = getattr(ranked, "decided", False)  # the backend's order is its decision (laya)
         if not all(math.isfinite(raw) for raw, _ in ranked):
             raise ValueError("backend returned a non-finite score")
-        top = sorted(ranked, key=lambda p: p[0], reverse=True)[: sem["top_k"]]  # no floor
+        top = (list(ranked) if decided else sorted(ranked, key=lambda p: p[0], reverse=True))[: sem["top_k"]]
 
         candidates = []
         for raw, entry in top:
@@ -379,7 +380,9 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
         preferred = [i for i in window if _matches(prefer_names, top[i][1])]
         listed = [i for i in window if _priority_index(top[i][1], priority_order) is not None]
         why = None
-        if preferred:
+        if decided:
+            pass  # the backend's own calibrated decision (laya route/choice) stands: no window
+        elif preferred:
             winner, why = min(preferred, key=lambda i: (_pindex(i), i)), "rule prefer"
         elif listed and listed[0] == 0:
             winner = min(listed, key=lambda i: (_pindex(i), i))

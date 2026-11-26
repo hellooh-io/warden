@@ -227,7 +227,7 @@ candidate has a `name`, a `score`, and `reasons`, plus a `server` for a tool (a
 Skill has none). When semantic routing is enabled but falls back, the result
 also has a top-level `reason`. `chosen` is `null` when nothing matches, and in
 `ask` mode when there is more than one candidate. A backend that abstains can also return
-`null` with candidates (none does today: laya's abstain is not delivered). Then
+`null` with candidates (laya does, when its calibrated `route` is `review`). Then
 pick one of the candidates, if any, or call `search`.
 
 Routing rules live in the configuration (the `routing` block). warden reads
@@ -317,7 +317,9 @@ in the window. `priority_order` reorders a near-tie only when the raw top is
 itself in `priority_order`; then the earliest listed entry in the window wins.
 Outside the window the raw top always wins. Preferences never add to a score, so
 a clear semantic winner always stands. The winner's reasons add, for example,
-`preferred within tie window 0.05 (priority_order #1)`.
+`preferred within tie window 0.05 (priority_order #1)`. This applies to model2vec
+only: laya's pick is its own calibrated decision, so `tie_window`, rule `prefer`,
+and `priority_order` do not reorder it (`exclude` still removes candidates first).
 
 **Fallback.** `route()` reads weights only from the local Hugging Face cache
 (`warden semantic download` fills it). When semantic routing is enabled but cannot run (the
@@ -337,7 +339,7 @@ report-only), and 2 when it cannot run.
 | --- | --- | --- |
 | lexical | 3/8 | 2/8 |
 | model2vec `potion-base-32M` | 8/8 | 5/8 |
-| laya `laya-typed-decisions` | 8/8 | 4/8 |
+| laya (vega engine, Qwen3.5-0.8B reader) | 4/8 (4 abstain) | 0/8 (7 abstain) |
 
 The model2vec web misses:
 
@@ -374,24 +376,31 @@ mean a wrong pick, so model2vec never abstains.
 
 **laya backend (opt-in, measured, not recommended).** Install it with
 `pip install 'warden[laya]'`, then run `warden semantic download --backend laya`.
-It uses `convaiinnovations/laya-typed-decisions` at laya's reviewed revision
-`1a793eb5` (about 850 MB, plus torch). It asks laya one choice question over up
-to 8 candidates (the lexical top 5 and the model2vec top 5). Each option is the
-candidate's name and its first sentence, shortened with laya's own tokenizer
-until laya does not cut it, and the task alone is the state. The
-score is laya's probability. Measured with laya 0.5.4: shovels 8/8 and web
-search 4/8, against model2vec's 8/8 and 5/8. The prompt shape (options, state,
-and how long each option is) was picked by measuring on this same eval set, so
-laya's numbers are tuned on the test cases: an upper bound, not a held-out
-result. Its picks shift with the order of the options: reversing them drops web
-search to 0/8. Calibrated abstain
-is not delivered: this checkpoint marks an answer abstained only under a
-caller-set `min_confidence` threshold, none ships with it, and laya warns that
-part of its confidence is uncalibrated, so laya never abstains here. model2vec
-remains the recommended backend. `warden[laya]` also pulls in `vegaml`
-(Apache-2.0), which warden does not use; its `learn` component now lives in the
-separate `vegaml-learn` package under PolyForm Noncommercial 1.0.0, which
-`warden[laya]` does not install.
+It runs laya's default engine since laya 0.5.0, vega: the `nandakishorm/vega-U`
+engine at `22303fad` (66 MB) reading through the frozen `Qwen/Qwen3.5-0.8B` at
+`2fc06364` (1.77 GB), about 1.84 GB plus torch. Both are pinned, and `route()`
+loads them from the local cache only. The download also links the reader as
+`<hub cache>/warden-vega/<revision>/Qwen3.5-0.8B`, the name vega checks. It asks
+one choice question (`agent.predict`) over up to 8 candidates (the lexical top
+5 and the model2vec top 5). Each option is the candidate's name and its first
+sentence (vega cuts an option at 32 tokens), and the task alone is the state.
+No fit or calibration runs on warden's side: the answer comes from the
+checkpoint's shipped calibration. warden routes on vega's `route`, never on a
+probability. `route` is `review` when vega abstains (the top probability is under
+the threshold calibrated for a 10% error rate, laya's default risk) or when the
+conformal `prediction_set` (alpha 0.10) holds more than one option. Then `chosen`
+is `null`, the set members come first in `candidates`, and the last reason names
+why, for example `laya review: abstain (p 0.35), ambiguous prediction_set of 3`.
+vega's `unbound` (off-distribution) flag is added to that reason but never
+routes, as laya's docs advise. The score is vega's probability, for display and
+order only. Measured with laya 0.5.4 and no prompt tuning: shovels 4 right and 4
+abstains, web search 0 right, 7 abstains and 1 wrong pick, against model2vec's
+8/8 and 5/8. An abstain is not a pass. Its single wrong pick was
+`keenable/fetch_page_content` at p 0.79 for "log into the vendor portal and download
+last month invoice". model2vec remains the recommended backend. `warden[laya]`
+also pulls in `vegaml` (Apache-2.0), laya's engine. Its `learn` component now
+lives in the separate `vegaml-learn` package under PolyForm Noncommercial 1.0.0,
+which `warden[laya]` does not install.
 
 ## Always-on Skills (auto_start)
 

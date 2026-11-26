@@ -272,9 +272,8 @@ def _run_semantic(args) -> int:
     if sub == "download":
         if args.backend not in semantic.DOWNLOADS:
             print(f"backend {args.backend!r} is not available in this build", file=sys.stderr); return 2
-        model, revision, files = semantic.DOWNLOADS[args.backend]
         try:
-            path = semantic.download(model, revision, files)
+            path = semantic.DOWNLOADS[args.backend]()
         except Exception as exc:
             print(f"download failed: {type(exc).__name__}: {exc}", file=sys.stderr); return 1
         print(path, file=sys.stderr); return 0
