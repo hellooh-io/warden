@@ -59,7 +59,13 @@ class StatusTests(unittest.TestCase):
     def test_workflow_marks_native_skills(self):
         self.assertEqual(_run(["workflow", "set", "myskill", "alpha:alpha"], self.env, self.home)[0], 0)
         items = self.status()
-        self.assertEqual(_by(items, "skill", "alpha")["workflow"], "myskill")
+        self.assertEqual(_by(items, "skill", "alpha")["workflows"], ["myskill"])
+        self.assertFalse(_by(items, "skill", "alpha")["in_menu"])
+        self.assertTrue(_by(items, "skill", "myskill")["in_menu"])
+        self.assertEqual(_run(["menu", "show", "alpha:alpha"], self.env, self.home)[0], 0)
+        self.assertTrue(_by(self.status(), "skill", "alpha")["in_menu"])
+        self.assertEqual(_run(["menu", "reset", "alpha:alpha"], self.env, self.home)[0], 0)
+        self.assertFalse(_by(self.status(), "skill", "alpha")["in_menu"])
         self.assertEqual(_by(items, "skill", "myskill")["children"], ["alpha:alpha"])
         self.assertEqual(_by(items, "skill", "alpha")["state"], "native")
 

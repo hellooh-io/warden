@@ -34,6 +34,14 @@ def _migration_for(reg, kind: str, name: str):
     return None
 
 
+def _description(skill_md) -> str:
+    from .catalog import _parse_frontmatter
+    try:
+        return _parse_frontmatter(pathlib.Path(skill_md).read_text(encoding="utf-8")).get("description", "")
+    except OSError:
+        return ""
+
+
 def _plugin_of(path: str, roots: dict[str, str]):
     p = pathlib.Path(path)
     for key, root in roots.items():
@@ -91,10 +99,11 @@ def status(reg, cenv) -> dict[str, Any]:
             continue
         items.append({"kind": "skill", "name": s["name"], "plugin": key,
                       "ref": f"{key.split('@')[0]}:{s['name']}", "state": "native",
-                      "auto_start": False, "description": "", "migration": None})
+                      "auto_start": False, "description": _description(s["skill_md"]), "migration": None})
     for s in cenv.discover_personal_skills():
         items.append({"kind": "skill", "name": s["name"], "plugin": None, "ref": s["name"],
-                      "state": "native", "auto_start": False, "description": "", "migration": None})
+                      "state": "native", "auto_start": False, "description": _description(s["skill_md"]),
+                      "migration": None})
 
     native_mcp = cenv.discover_mcp_servers()
     for name in sorted(set(native_mcp) | set(reg.mcp_servers)):
@@ -102,7 +111,7 @@ def status(reg, cenv) -> dict[str, Any]:
         items.append({"kind": "mcp", "name": name, "state": "warden" if warden else "native",
                       "migration": _migration_for(reg, "mcp", name) if warden else None})
 
-    _mark_workflows(items, reg.workflows if isinstance(reg.workflows, dict) else {})
+    _mark_workflows(items, reg.workflows if isinstance(reg.workflows, dict) else {}, reg.menu)
     return {"registry": str(reg.path), "items": items}
 
 
@@ -110,12 +119,14 @@ def _names(item) -> set:
     return {item["name"], item.get("ref") or item["name"]}
 
 
-def _mark_workflows(items, workflows) -> None:
-    """Give each skill its ``workflow`` (the workflow it is a step of) and each workflow its ``children``,
-    native skills included, so the editor mods can group them and hide the steps from the / menu."""
+def _mark_workflows(items, workflows, menu=None) -> None:
+    """Give each skill the ``workflows`` it is a step of (one skill may serve several), each workflow its
+    ``children``, and each skill ``in_menu``: whether it shows in Claude Code's / menu (a step hides unless
+    the registry's ``menu`` says otherwise). Native skills included."""
+    menu = menu if isinstance(menu, dict) else {}
     skills = [i for i in items if i["kind"] == "skill"]
     for i in skills:
-        i["workflow"], i["children"] = None, []
+        i["workflows"], i["children"] = [], []
     for parent, kids in workflows.items():
         if not isinstance(kids, list):
             continue
@@ -124,10 +135,12 @@ def _mark_workflows(items, workflows) -> None:
             child = next((i for i in skills if kid in _names(i)), None)
             if child is None:
                 continue
-            child["workflow"] = owner["ref"] if owner else parent
+            child["workflows"].append(owner["ref"] if owner else parent)
             if owner:
                 owner["children"].append(child["ref"])
-
+    for i in skills:
+        set_to = menu.get(i["ref"], menu.get(i["name"]))
+        i["in_menu"] = set_to if isinstance(set_to, bool) else not i["workflows"]
 
 def suggest(reg, cenv) -> list[dict[str, Any]]:
     """Workflows the skills imply: each skill whose SKILL.md names other skills (`name`, plugin:name,

@@ -27,7 +27,10 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(resolve_config_path(None, env={"WARDEN_CONFIG": "/b.json"}), pathlib.Path("/b.json"))
 
     def test_resolve_read_falls_back_to_cwd_default(self):
-        self.assertEqual(resolve_config_path(None, env={}), pathlib.Path("warden.config.json"))
+        # An empty WARDEN_HOME folder, so a real ~/.config/warden on this machine cannot answer instead.
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(resolve_config_path(None, env={"WARDEN_HOME": tmp}), pathlib.Path("warden.config.json"))
 
     def test_writable_never_falls_back_to_cwd(self):
         # writes always go to config_home, never CWD, so the registry persists across sessions

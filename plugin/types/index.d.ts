@@ -20,8 +20,10 @@ export type WardenItem = {
   auto_start?: boolean
   skills_only?: boolean
   description?: string
-  /** A skill that is a step of a workflow: that workflow's ref. Hidden from the / menu, still runs. */
-  workflow?: string | null
+  /** The workflows a skill is a step of (one skill may serve several), by ref. A step leaves the model's skill list. */
+  workflows?: string[]
+  /** Whether the skill shows in the / menu: hidden by default for a step, else shown, unless set. */
+  in_menu?: boolean
   /** A workflow's steps, by ref. */
   children?: string[]
 }
@@ -49,6 +51,8 @@ export type Warden = {
    * load by name when their workflow calls them.
    */
   setSteps: (input: { workflow: string; steps: string[] }) => Promise<WardenOutcome>
+  /** Shows a skill in the / menu, hides it, or (null) goes back to the default. */
+  menu: (input: { ref: string; show: boolean | null }) => Promise<WardenOutcome>
   /** Workflows the skills imply (a skill whose SKILL.md names others), with `recommended` on the routers. */
   suggest: (input: { refresh?: boolean }) => Promise<WardenSuggestion[]>
   /** Loads a warden skill at every session start, or stops that. */
@@ -63,7 +67,7 @@ declare module 'claude-code' {
     warden: {
       /** Bumped after each change, so every drawing that reads it lists again. */
       rev: number
-      /** The pane's filter: plugins, skills or mcp. */
+      /** The pane's tab: plugins, workflows, skills, mcp or settings. */
       tab: string
       /** The item a change is running for, so its row shows it. */
       busy: string

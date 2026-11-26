@@ -23,6 +23,8 @@ def build_parser():
     a.add_argument("--args", action="append", default=None); a.add_argument("--env", action="append", default=None)
     s = sub.add_parser("add-skill"); s.add_argument("path")
     sub.add_parser("list")
+    mn = sub.add_parser("menu", help="whether skills show in Claude Code's / menu (the warden mod applies it)")
+    mn.add_argument("action", choices=["show", "hide", "reset"]); mn.add_argument("names", nargs="+", help="plugin:name or a bare name")
     sub.add_parser("status", help="JSON: every plugin, skill and MCP server, and where it is exposed")
     for verb, about in (("hide", "keep skills out of search and route (use_skill still loads them)"),
                         ("unhide", "show hidden skills in search and route again")):
@@ -159,6 +161,14 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         print(json.dumps(_listing(reg), indent=2)); return 0
     if cmd == "workflow":
         return _run_workflow(args, reg, cenv)
+    if cmd == "menu":
+        for n in args.names:
+            if args.action == "reset":
+                reg.menu.pop(n, None)
+            else:
+                reg.menu[n] = args.action == "show"
+        R.save_registry(reg)
+        print(f"menu: {', '.join(f'{k}={v}' for k, v in reg.menu.items()) or '(defaults)'}"); return 0
     if cmd == "status":
         from .status import status
         print(json.dumps(status(reg, cenv), indent=2)); return 0
