@@ -360,7 +360,7 @@ function itemRow($: EngineInterface, els: Els, item: WardenItem, running: string
   return (
     <Box key={`row-${item.kind}-${item.name}`} flexDirection="row" alignItems="center" gap={2} paddingLeft={depth * 3}>
       <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-        <Text weight="medium">{depth ? `↳ ${name}` : name}</Text>
+        <Text weight="medium">{opts.title ?? (depth ? `↳ ${name}` : name)}</Text>
         <Text size="footnote" dimColor wrap="wrap">
           {[source, isBusy ? 'Updating...' : opts.hint ?? SHORT_HINT[item.state]].filter(Boolean).join('  ·  ')}
         </Text>
