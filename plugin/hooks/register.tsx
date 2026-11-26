@@ -10,13 +10,18 @@ const busy = atom({ plugin: 'warden', key: 'busy' } as const, '')
 const editing = atom({ plugin: 'warden', key: 'editing' } as const, '')
 const making = atom({ plugin: 'warden', key: 'making' } as const, false)
 const looked = atom({ plugin: 'warden', key: 'looked' } as const, false)
+// The Workflows tab: the workflow open and the ones drilled through to reach it ('new' for the New page),
+// whether its Mermaid is shown, Claude's draft, and whether Claude is drafting.
+const trail = atom({ plugin: 'warden', key: 'trail' } as const, [])
+const mermaidOpen = atom({ plugin: 'warden', key: 'mermaidOpen' } as const, false)
+const draft = atom({ plugin: 'warden', key: 'draft' } as const, null)
+const drafting = atom({ plugin: 'warden', key: 'drafting' } as const, false)
 
 const TABS = [
   ['plugins', 'Plugins'],
   ['workflows', 'Workflows'],
   ['skills', 'Skills'],
   ['mcp', 'MCP servers'],
-  ['settings', 'Settings'],
 ] as const
 const bare = (r: string) => r.split(':').pop() ?? r
 const PLACE_LABEL: Record<WardenPlace, string> = { native: 'Native', warden: 'Warden', hidden: 'Hidden', off: 'Off' }
@@ -343,8 +348,7 @@ export async function wardenView($: EngineInterface, els: Els) {
   const steps = all.filter(i => i.kind === 'skill' && i.workflows?.length).length
   const picked = (await read($, tab)) as (typeof TABS)[number][0]
   const body =
-    picked === 'settings' ? await settingsView($, els, status)
-    : picked === 'workflows' ? await workflowsView($, els, status)
+    picked === 'workflows' ? await workflowsView($, els, status)
     : picked === 'skills' ? await skillsView($, els, status)
     : await listView($, els, status, picked === 'mcp' ? 'mcp' : 'plugin')
   return (
@@ -371,7 +375,6 @@ export async function wardenView($: EngineInterface, els: Els) {
 /** Opens a tab; opening Settings counts as having seen what warden found. */
 async function openTab($: EngineInterface, id: string) {
   await update($, tab, () => id)
-  if (id === 'settings') await update($, looked, () => true)
 }
 
 /** One item's row: its name and a quiet line, `extra` controls, then its place picker. */
@@ -661,129 +664,204 @@ async function saveMermaid($: EngineInterface, text: string, root: WardenItem, s
 /** A skill's ref, the name warden and the / menu know it by. */
 const refOf = (i: WardenItem) => i.ref ?? i.name
 
+/** A workflow's steps changed in place: no toast, the chart and list redraw. */
+async function setSteps($: EngineInterface, workflow: string, steps: string[]) {
+  const r = await $.warden.setSteps({ workflow, steps })
+  if (!r.ok) $.ui.toast(r.message)
+  await update($, rev, n => n + 1)
+  $.ui.invalidate('command.describe')
+}
+
+async function setKind($: EngineInterface, workflow: string, kind: 'router' | 'sequence') {
+  const r = await $.warden.setKind({ workflow, kind })
+  if (!r.ok) $.ui.toast(r.message)
+  await update($, rev, n => n + 1)
+}
+
+/** Claude drafts a workflow from a sentence: Haiku picks the steps from the skills warden lists. */
+async function askClaude($: EngineInterface, ask: string, skills: WardenItem[]) {
+  await update($, drafting, () => true)
+  const list = skills.map(s => `${refOf(s)}: ${firstSentence(s.description)}`).join('\n')
+  const r = await $.model
+    .complete({
+      model: 'haiku',
+      maxTokens: 400,
+      system:
+        'You design workflows for Claude Code skills. A workflow is one skill that runs others. Reply with JSON only: ' +
+        '{"workflow": "<ref of the skill that runs the others>", "runs": "one" | "all", "steps": ["<ref>", ...]}. ' +
+        '"one" when it picks one step (a router), "all" when it runs them in order. Use only refs from the list.',
+      prompt: `Skills:\n${list}\n\nThe workflow: ${ask}`,
+    })
+    .catch(() => null)
+  await update($, drafting, () => false)
+  const known = new Set(skills.map(refOf))
+  try {
+    const m = r && r.isAnswered ? /\{[\s\S]*\}/.exec(r.text) : null
+    const d = m ? (JSON.parse(m[0]) as { workflow?: string; runs?: string; steps?: string[] }) : null
+    const steps = (d?.steps ?? []).filter(x => known.has(x) && x !== d?.workflow)
+    if (!d?.workflow || !known.has(d.workflow) || steps.length === 0) throw new Error('no draft')
+    await update($, draft, () => ({ workflow: d.workflow ?? '', runs: d.runs === 'one' ? 'one' : 'all', steps }))
+  } catch {
+    $.ui.toast('Claude could not draft that from your skills; try naming the skills it should run')
+  }
+}
+
+/** Keeps a workflow (Claude's draft or a suggestion) and opens it. */
+async function keep($: EngineInterface, workflow: string, steps: string[], runs: 'one' | 'all') {
+  await setSteps($, workflow, steps)
+  await setKind($, workflow, runs === 'one' ? 'router' : 'sequence')
+  await update($, draft, () => null)
+  await update($, trail, () => [workflow])
+  $.ui.toast(`${bare(workflow)} is a workflow; its steps left the / menu and Claude's skill list`)
+}
+
 /**
- * Workflows, each with its steps under it; a skill may be a step of several, and a workflow a step of
- * another (drawn deeper). Make workflow picks the skill to turn into one; Edit shows Add / Remove.
+ * Workflows like Shortcuts: a tab per workflow, its chart, a One of these / All, in order switch, and its
+ * steps as a list edited in place (swap, reorder, remove, add). A step that is a workflow opens into its own
+ * page. New starts from a skill, from what warden found, or from a sentence Claude drafts.
  */
 async function workflowsView($: EngineInterface, els: Els, status: WardenStatus) {
-  const { Box, Text, Button, Input, Markdown, Svg } = els
-  const running = await read($, busy)
-  const edit = await read($, editing)
-  const isMaking = await read($, making)
+  const { Box, Text, Button, Select, Input, Markdown, Svg } = els
   const skills = status.items.filter(i => i.kind === 'skill')
   const byRef = new Map(skills.map(s => [refOf(s), s]))
-  const editSteps = (edit && byRef.get(edit)?.children) || []
-  // The edited workflow and every workflow above it cannot be its step (a cycle).
-  const above = new Set<string>()
-  const climb = (ref: string) => {
-    for (const p of byRef.get(ref)?.workflows ?? []) if (!above.has(p)) (above.add(p), climb(p))
-  }
-  if (edit) climb(edit)
-  const hintOf = (item: WardenItem) =>
-    item.children?.length ? `Workflow · ${item.children.length} stage${item.children.length === 1 ? '' : 's'}` : 'Step · out of context'
-  // A stage: its number, the skill, and what it does (the first sentence of its description).
-  const stageHint = (item: WardenItem) =>
-    [item.children?.length ? `Workflow · ${item.children.length} stages` : null, firstSentence(item.description)].filter(Boolean).join('  ·  ') || 'Step · out of context'
-  // Depth-first; `path` stops a hand-made cycle from looping, while a skill shared by two workflows shows under each.
-  const tree = (item: WardenItem, depth: number, path: Set<string>, extra: (i: WardenItem) => unknown, stage = 0): unknown[] => {
-    const ref = refOf(item)
-    if (path.has(ref)) return []
-    const next = new Set(path).add(ref)
-    const kids = (item.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
-    const row = itemRow($, els, item, running, {
-      depth,
-      title: stage ? `↳ ${stage}. ${titleOf(item).name}` : undefined,
-      hint: depth ? stageHint(item) : `${hintOf(item)}  ·  ${firstSentence(item.description)}`,
-      extra: extra(item),
-      noPicker: true,
-    })
-    return [row, ...kids.flatMap((k, n) => tree(k, depth + 1, next, () => null, n + 1))]
-  }
-  const grouped = (rows: WardenItem[], key: string, extra: (i: WardenItem) => unknown) => {
-    const groups = new Map<string, WardenItem[]>()
-    for (const s of rows) {
-      const g = s.plugin ? s.plugin.split('@')[0] ?? s.plugin : 'Personal'
-      groups.set(g, [...(groups.get(g) ?? []), s])
+  const tops = skills.filter(s => s.children?.length && !(s.workflows ?? []).some(p => byRef.has(p)))
+  const path = ((await read($, trail)) as string[]).filter(r => r === 'new' || byRef.has(r))
+  const open = path.length ? path : tops[0] ? [refOf(tops[0])] : ['new']
+  const current = open[open.length - 1] ?? 'new'
+  const tabs = [...tops.map(refOf), ...(open[0] && open[0] !== 'new' && !tops.some(t => refOf(t) === open[0]) ? [open[0]] : [])]
+  const graph = (w: WardenItem): GNode => {
+    const walk = (i: WardenItem, seen: Set<string>): GNode => {
+      const ref = refOf(i)
+      const kids = seen.has(ref) ? [] : (i.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
+      const next = new Set(seen).add(ref)
+      return { ref, label: titleOf(i).name, runs: i.runs, kids: kids.map(k => walk(k, next)) }
     }
-    return [...groups].map(([g, list]) =>
-      card(els, `${key}-${g}`, g, list.map(i => itemRow($, els, i, running, { hint: i.workflows?.length ? `In ${i.workflows.map(bare).join(', ')}` : undefined, extra: extra(i), noPicker: true }))),
-    )
+    return walk(w, new Set())
   }
+  const chart = (key: string, node: GNode) =>
+    Svg ? <Svg key={key} source={graphSvg(node).source} alt={`${node.label} workflow`} /> : <Markdown key={key} text={'```\n' + node.label + '\n```'} />
 
-  if (isMaking)
+  const tabRow = (
+    <Box key="wf-tabs" flexDirection="row" gap={1} flexWrap="wrap">
+      {tabs.map(ref => (
+        <Button key={`wf-tab-${ref}`} label={bare(ref)} variant={open[0] === ref ? 'primary' : 'secondary'} onPress={() => update($, trail, () => [ref])} />
+      ))}
+      <Button key="wf-tab-new" label="+ New" variant={current === 'new' ? 'primary' : 'secondary'} onPress={() => update($, trail, () => ['new'])} />
+    </Box>
+  )
+
+  if (current === 'new') {
+    const found = (await $.warden.suggest({})).filter(f => !f.steps.every(c => byRef.get(f.workflow)?.children?.includes(c)))
+    const d = (await read($, draft)) as { workflow: string; runs: 'one' | 'all'; steps: string[] } | null
+    const isDrafting = await read($, drafting)
+    const starters = skills.filter(s => !s.children?.length)
     return (
       <Box flexDirection="column" gap={2}>
-        <Box key="toolbar" flexDirection="row" alignItems="center" gap={2}>
-          <Text weight="semibold">Choose the skill that runs the others.</Text>
-          <Button key="cancel" label="Cancel" onPress={() => update($, making, () => false)} />
-        </Box>
-        {grouped(skills.filter(s => !s.children?.length), 'make', i => (
-          <Button key={`make-${refOf(i)}`} label="Make workflow" onPress={async () => {
-            await update($, making, () => false)
-            await update($, editing, () => refOf(i))
-          }} />
-        ))}
-      </Box>
-    )
-
-  if (edit) {
-    const row = byRef.get(edit)
-    if (!row) return <Text dimColor>{`${edit} is not a skill warden lists.`}</Text>
-    const source = row.children?.length ? toMermaid(row, byRef) : `flowchart LR\n  n0([${bare(edit)}]) -->|1| n1[step-skill]`
-    return (
-      <Box flexDirection="column" gap={1}>
-        <Text size="footnote" dimColor wrap="wrap">
-          Edit as Mermaid. Each arrow is a step, numbered by order. A {'{'}decision{'}'} node runs one of its steps; any other runs them in order. Labels are skill names (plugin:name or bare).
-        </Text>
-        <Input key={`mermaid-${edit}`} value={source} rows={Math.min(16, source.split('\n').length + 2)} submitLabel="Save" onSubmit={v => saveMermaid($, v, row, skills)} />
-        <Box flexDirection="row" gap={1}>
-          <Button key="cancel-edit" label="Cancel" onPress={() => update($, editing, () => '')} />
-        </Box>
+        {tabRow}
+        {card(els, 'ask', 'Ask Claude', [
+          <Text key="ask-about" size="footnote" dimColor wrap="wrap">
+            Say what it should do, like "scoping takes a Jira card or an idea and makes a plan". Claude picks the steps from your skills.
+          </Text>,
+          isDrafting ? (
+            <Text key="ask-wait" dimColor>Drafting...</Text>
+          ) : (
+            <Input key="ask-input" placeholder="What should the workflow do?" submitLabel="Draft" onSubmit={v => v.trim() && askClaude($, v.trim(), skills)} />
+          ),
+          ...(d
+            ? [
+                chart('ask-chart', { ref: d.workflow, label: bare(d.workflow), runs: d.runs, kids: d.steps.map(x => ({ ref: x, label: bare(x), kids: [] })) }),
+                <Box key="ask-keep" flexDirection="row" gap={1}>
+                  <Button key="keep-draft" label="Keep" variant="primary" onPress={() => keep($, d.workflow, d.steps, d.runs)} />
+                  <Button key="drop-draft" label="Discard" onPress={() => update($, draft, () => null)} />
+                </Box>,
+              ]
+            : []),
+        ])}
+        {found.length > 0 &&
+          card(els, 'found', 'Found in your skills', found.map(f => (
+            <Box key={`found-${f.workflow}`} flexDirection="row" alignItems="center" gap={2}>
+              <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+                <Text weight="medium">{`${bare(f.workflow)}${f.recommended ? '  ·  Recommended' : ''}`}</Text>
+                <Text size="footnote" dimColor wrap="wrap">{`Runs ${f.steps.map(bare).join(', ')}`}</Text>
+              </Box>
+              <Button key={`apply-${f.workflow}`} label="Use" onPress={() => keep($, f.workflow, [...new Set([...(byRef.get(f.workflow)?.children ?? []), ...f.steps])], f.recommended ? 'one' : 'all')} />
+            </Box>
+          )))}
+        {card(els, 'start', 'Start from a skill', [
+          <Text key="start-about" size="footnote" dimColor wrap="wrap">Pick the skill that runs the others, then add its steps.</Text>,
+          <Select key="start-pick" options={[{ value: '', label: 'Choose a skill...' }, ...starters.map(s => ({ value: refOf(s), label: refOf(s) }))]} value=""
+            onSelect={v => v && update($, trail, () => [v])} />,
+        ])}
       </Box>
     )
   }
 
-  const tops = skills.filter(s => s.children?.length && !(s.workflows ?? []).some(p => byRef.has(p)))
-  const suggestions = !(await read($, looked)) && tops.length === 0 ? await $.warden.suggest({}) : []
+  const flow = byRef.get(current)
+  if (!flow) return tabRow
+  const steps = flow.children ?? []
+  // A workflow and the ones above it cannot be its own step.
+  const banned = new Set(open)
+  const choices = skills.filter(s => !banned.has(refOf(s)))
+  const swap = (n: number, ref: string) => setSteps($, current, steps.map((x, i) => (i === n ? ref : x)))
+  const moveBy = (n: number, by: number) => {
+    const next = [...steps]
+    const [x] = next.splice(n, 1)
+    if (x) next.splice(n + by, 0, x)
+    return setSteps($, current, next)
+  }
+  const isRouter = flow.runs === 'one'
+  const showMermaid = await read($, mermaidOpen)
   return (
     <Box flexDirection="column" gap={2}>
-      <Box key="toolbar" flexDirection="row" alignItems="center" gap={2}>
-        <Button key="make" label="Make workflow" variant="primary" onPress={() => update($, making, () => true)} />
-        {suggestions.length > 0 && (
-          <Box flexDirection="row" alignItems="center" gap={1}>
-            <Text size="footnote" dimColor>{`Warden found ${suggestions.filter(x => x.recommended).length || suggestions.length} workflows in your skills.`}</Text>
-            <Button key="review" label="Review" onPress={() => openTab($, 'settings')} />
-          </Box>
+      {tabRow}
+      {open.length > 1 && (
+        <Box flexDirection="row" gap={1} flexWrap="wrap">
+          {open.slice(0, -1).map((r, n) => (
+            <Button key={`crumb-${r}`} label={`‹ ${bare(r)}`} onPress={() => update($, trail, () => open.slice(0, n + 1))} />
+          ))}
+        </Box>
+      )}
+      <Box flexDirection="column">
+        <Text size="heading" weight="semibold">{bare(current)}</Text>
+        <Text size="footnote" dimColor wrap="wrap">{firstSentence(flow.description)}</Text>
+      </Box>
+      {steps.length > 0 && chart(`chart-${current}`, graph(flow))}
+      <Box flexDirection="row" alignItems="center" gap={1}>
+        <Text dimColor>Runs</Text>
+        <Button key="kind-one" label="One of these" variant={isRouter ? 'primary' : 'secondary'} onPress={() => !isRouter && setKind($, current, 'router')} />
+        <Button key="kind-all" label="All, in order" variant={isRouter ? 'secondary' : 'primary'} onPress={() => isRouter && setKind($, current, 'sequence')} />
+      </Box>
+      {card(els, `steps-${current}`, 'Steps', [
+        ...steps.map((ref, n) => {
+          const step = byRef.get(ref)
+          return (
+            <Box key={`step-${n}-${ref}`} flexDirection="row" alignItems="center" gap={1}>
+              <Text dimColor>{`${n + 1}`}</Text>
+              <Box flexGrow={1} flexShrink={1}>
+                <Select key={`step-pick-${n}`} options={[{ value: ref, label: ref }, ...choices.filter(c => refOf(c) !== ref).map(c => ({ value: refOf(c), label: refOf(c) }))]} value={ref}
+                  onSelect={v => v !== ref && swap(n, v)} />
+              </Box>
+              {step?.children?.length ? <Button key={`open-${n}`} label={`${step.children.length} steps ›`} onPress={() => update($, trail, () => [...open, ref])} /> : null}
+              {n > 0 && <Button key={`up-${n}`} label="↑" onPress={() => moveBy(n, -1)} />}
+              {n < steps.length - 1 && <Button key={`down-${n}`} label="↓" onPress={() => moveBy(n, 1)} />}
+              <Button key={`del-${n}`} label="✕" onPress={() => setSteps($, current, steps.filter((_, i) => i !== n))} />
+            </Box>
+          )
+        }),
+        <Select key={`add-${current}`} options={[{ value: '', label: steps.length ? '+ Add step' : '+ Add the first step' }, ...choices.filter(c => !steps.includes(refOf(c))).map(c => ({ value: refOf(c), label: refOf(c) }))]} value=""
+          onSelect={v => v && setSteps($, current, [...steps, v])} />,
+      ])}
+      <Box flexDirection="row" gap={1}>
+        <Button key="mermaid" label={showMermaid ? 'Hide Mermaid' : 'Mermaid'} onPress={() => update($, mermaidOpen, x => !x)} />
+        {steps.length > 0 && (
+          <Button key="unmake" label="Stop being a workflow" onPress={async () => {
+            await setSteps($, current, [])
+            await update($, trail, () => [])
+          }} />
         )}
       </Box>
-      {tops.length === 0 ? (
-        <Text dimColor wrap="wrap">No workflows yet. A workflow is a skill that runs others; its steps leave the model's skill list, which keeps context small.</Text>
-      ) : (
-        tops.map(w => {
-          const edit = <Button key={`edit-${refOf(w)}`} label="Edit" onPress={() => update($, editing, () => refOf(w))} />
-          const toNode = (i: WardenItem, path: Set<string>): GNode => {
-            const ref = refOf(i)
-            const next = new Set(path).add(ref)
-            const kids = path.has(ref) ? [] : (i.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
-            return { ref, label: titleOf(i).name, runs: i.runs, kids: kids.map(k => toNode(k, next)) }
-          }
-          return card(els, `wf-${refOf(w)}`, '', [
-            <Box key="head" flexDirection="row" alignItems="center" gap={2}>
-              <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                <Text weight="semibold">{titleOf(w).name}</Text>
-                <Text size="footnote" dimColor wrap="wrap">
-                  {`${w.runs === 'one' ? 'Runs one of' : 'Runs in order'}  ·  ${firstSentence(w.description)}`}
-                </Text>
-              </Box>
-              {edit}
-            </Box>,
-            Svg ? (
-              <Svg key={`graph-${refOf(w)}`} source={graphSvg(toNode(w, new Set())).source} alt={`${titleOf(w).name} workflow`} />
-            ) : (
-              <Markdown key={`graph-${refOf(w)}`} text={'```mermaid\n' + toMermaid(w, byRef) + '\n```'} />
-            ),
-          ])
-        })
+      {showMermaid && steps.length > 0 && (
+        <Input key={`mermaid-${current}`} value={toMermaid(flow, byRef)} rows={Math.min(14, toMermaid(flow, byRef).split('\n').length + 1)} submitLabel="Save" onSubmit={v => saveMermaid($, v, flow, skills)} />
       )}
     </Box>
   )
@@ -825,49 +903,6 @@ async function skillsView($: EngineInterface, els: Els, status: WardenStatus) {
             />
           ),
         }))),
-      )}
-    </Box>
-  )
-}
-
-/** Settings: find the workflows the skills imply and apply them. */
-async function settingsView($: EngineInterface, els: Els, status: WardenStatus) {
-  const { Box, Text, Button } = els
-  const found = await $.warden.suggest({})
-  const have = new Map(status.items.filter(i => i.children?.length).map(i => [i.ref ?? i.name, i.children ?? []]))
-  const open = found.filter(f => !f.steps.every(c => have.get(f.workflow)?.includes(c)))
-  const apply = (f: WardenSuggestion) => setStepsFromPane($, f.workflow, [...new Set([...(have.get(f.workflow) ?? []), ...f.steps])])
-  const recommended = open.filter(f => f.recommended)
-  return (
-    <Box flexDirection="column" gap={2}>
-      {card(els, 'find', 'Workflows', [
-        <Text key="about" size="footnote" dimColor wrap="wrap">
-          A workflow is a skill that runs others. Its steps leave the model's skill list and the / menu, so they cost no context, and still load when the workflow calls them. Warden reads your skills for the ones that name others.
-        </Text>,
-        <Box key="find-actions" flexDirection="row" gap={1}>
-          <Button key="find" label="Look again" onPress={async () => {
-            await $.warden.suggest({ refresh: true })
-            await update($, rev, n => n + 1)
-          }} />
-          {recommended.length > 0 && (
-            <Button key="apply-all" label={`Apply ${recommended.length} recommended`} variant="primary" onPress={async () => {
-              for (const f of recommended) await apply(f)
-            }} />
-          )}
-        </Box>,
-      ])}
-      {open.length === 0 ? (
-        <Text dimColor>Every workflow warden found is set up.</Text>
-      ) : (
-        card(els, 'found', `Found (${open.length})`, open.map(f => (
-          <Box key={`found-${f.workflow}`} flexDirection="row" alignItems="center" gap={2}>
-            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-              <Text weight="medium">{`${bare(f.workflow)}${f.recommended ? '  ·  Recommended' : ''}`}</Text>
-              <Text size="footnote" dimColor wrap="wrap">{`Runs ${f.steps.map(bare).join(', ')}`}</Text>
-            </Box>
-            <Button key={`apply-${f.workflow}`} label="Apply" onPress={() => apply(f)} />
-          </Box>
-        )))
       )}
     </Box>
   )

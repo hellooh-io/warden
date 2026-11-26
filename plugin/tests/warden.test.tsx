@@ -75,18 +75,23 @@ test('Off switches a native plugin off with the claude CLI', async ($, on) => {
   await ui.unmount()
 })
 
-test('Make workflow, then Add, keeps a step out of the model\'s skill list and the / menu', async ($, on) => {
+const flowItems = (steps: string[], runs: 'one' | 'all' = 'all') => [
+  { kind: 'skill', name: 'scoping', plugin: 'alpha@mkt', ref: 'alpha:scoping', state: 'native', runs, children: steps, workflows: [] },
+  { kind: 'skill', name: 'plan', plugin: 'alpha@mkt', ref: 'alpha:plan', state: 'native', children: [], workflows: steps.includes('alpha:plan') ? ['alpha:scoping'] : [], in_menu: !steps.includes('alpha:plan') },
+  { kind: 'skill', name: 'card', plugin: 'alpha@mkt', ref: 'alpha:card', state: 'native', children: [], workflows: steps.includes('alpha:card') ? ['alpha:scoping'] : [] },
+]
+
+test('a workflow edits in place: add, reorder, switch kind, and its steps leave the menu and skill list', async ($, on) => {
   const calls: string[][] = []
-  let grouped = false
+  let steps = ['alpha:card']
+  let runs: 'one' | 'all' = 'all'
   on('process.run', (_$, e) => {
-    calls.push(e.argv.slice(1))
-    if (e.argv[1] === 'workflow' && e.argv[2] === 'set') grouped = true
-    if (e.argv[1] === 'workflow' && e.argv[2] === 'suggest') return ran(JSON.stringify({ suggestions: [] }))
-    const items = [
-      { kind: 'skill', name: 'scoping', plugin: 'alpha@mkt', ref: 'alpha:scoping', state: 'native', children: grouped ? ['alpha:plan'] : [] },
-      { kind: 'skill', name: 'plan', plugin: 'alpha@mkt', ref: 'alpha:plan', state: 'native', workflows: grouped ? ['alpha:scoping'] : [], in_menu: !grouped },
-    ]
-    return ran(e.argv[1] === 'status' ? JSON.stringify({ registry: '/r', items }) : 'ok')
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[0] === 'workflow' && a[1] === 'set') steps = a.slice(3)
+    if (a[0] === 'workflow' && a[1] === 'kind') runs = a[3] === 'router' ? 'one' : 'all'
+    if (a[0] === 'workflow' && a[1] === 'suggest') return ran(JSON.stringify({ suggestions: [] }))
+    return ran(a[0] === 'status' ? JSON.stringify({ registry: '/r', items: flowItems(steps, runs) }) : 'ok')
   })
   on('ui.toast', () => ({ value: undefined }))
   on('ui.invalidate', () => ({ value: undefined }))
@@ -95,11 +100,12 @@ test('Make workflow, then Add, keeps a step out of the model\'s skill list and t
   on('skill.prompt', (_$, e) => ({ text: e.text }))
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'tab-workflows' })
-  await ui.press({ key: 'make' })
-  await ui.press({ key: 'make-alpha:scoping' })
-  await ui.input({ key: 'mermaid-alpha:scoping', text: 'flowchart LR\n  a([scoping]) -->|1| b[plan]' })
-  expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:plan'])
-  expect(calls).toContainEqual(['workflow', 'kind', 'alpha:scoping', 'sequence'])
+  await ui.select({ key: 'add-alpha:scoping', value: 'alpha:plan' })
+  expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:card', 'alpha:plan'])
+  await ui.press({ key: 'up-1' })
+  expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:plan', 'alpha:card'])
+  await ui.press({ key: 'kind-one' })
+  expect(calls).toContainEqual(['workflow', 'kind', 'alpha:scoping', 'router'])
   await ui.unmount()
 
   const base = { description: 'd', isHidden: false, immediate: false, provider: { plugin: 'alpha', tier: 'user' } } as const
@@ -111,18 +117,23 @@ test('Make workflow, then Add, keeps a step out of the model\'s skill list and t
   expect(loaded.text).toContain('load it by this exact name with the Skill tool:\n- alpha:plan')
 })
 
-test('a router draws as a forked graph on desktop', async ($, on) => {
+test('New: Claude drafts a workflow, and Keep makes it', async ($, on) => {
+  const calls: string[][] = []
   on('process.run', (_$, e) => {
-    const items = [
-      { kind: 'skill', name: 'building', plugin: 'a@m', ref: 'a:building', state: 'native', runs: 'one', children: ['a:exec', 'a:ship'], workflows: [] },
-      { kind: 'skill', name: 'exec', plugin: 'a@m', ref: 'a:exec', state: 'native', workflows: ['a:building'], children: [] },
-      { kind: 'skill', name: 'ship', plugin: 'a@m', ref: 'a:ship', state: 'native', workflows: ['a:building'], children: [] },
-    ]
-    return ran(e.argv[1] === 'status' ? JSON.stringify({ registry: '/r', items }) : JSON.stringify({ suggestions: [] }))
+    const a = e.argv.slice(1)
+    calls.push(a)
+    if (a[1] === 'suggest') return ran(JSON.stringify({ suggestions: [] }))
+    return ran(a[0] === 'status' ? JSON.stringify({ registry: '/r', items: flowItems([]) }) : 'ok')
   })
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  on('model.complete', () => ({ value: { isAnswered: true, text: '{"workflow":"alpha:scoping","runs":"one","steps":["alpha:card","alpha:plan"]}', usage: {} } }) as never)
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
   await ui.press({ key: 'tab-workflows' })
-  expect((await ui.find({ type: 'Text', text: /^Runs one of/ }))?.text).toContain('Runs one of')
+  await ui.input({ key: 'ask-input', text: 'scoping takes a card or a plan' })
+  await ui.press({ key: 'keep-draft' })
+  expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:card', 'alpha:plan'])
+  expect(calls).toContainEqual(['workflow', 'kind', 'alpha:scoping', 'router'])
   await ui.unmount()
 })
 
@@ -138,23 +149,6 @@ test('the Skills tab hides a skill from the / menu', async ($, on) => {
   await ui.press({ key: 'tab-skills' })
   await ui.press({ key: 'menu-beta:deploy' })
   expect(calls).toContainEqual(['menu', 'hide', 'beta:deploy'])
-  await ui.unmount()
-})
-
-test('Settings finds workflows and applies one', async ($, on) => {
-  const calls: string[][] = []
-  on('process.run', (_$, e) => {
-    calls.push(e.argv.slice(1))
-    if (e.argv[2] === 'suggest') return ran(JSON.stringify({ suggestions: [{ workflow: 'alpha:scoping', steps: ['alpha:scoping-plans'] }] }))
-    return ran(e.argv[1] === 'status' ? JSON.stringify(STATUS) : 'ok')
-  })
-  on('ui.toast', () => ({ value: undefined }))
-  on('ui.invalidate', () => ({ value: undefined }))
-  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  await ui.press({ key: 'tab-settings' })
-  expect((await ui.find({ type: 'Text', text: /Recommended/ }))?.text).toBe('scoping  ·  Recommended')
-  await ui.press({ key: 'apply-alpha:scoping' })
-  expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:scoping-plans'])
   await ui.unmount()
 })
 
