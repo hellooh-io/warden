@@ -55,12 +55,25 @@ test('a warden skill can be hidden, and a plugin moved back to native', async ($
   })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'tab-skills' })
-  await ui.press({ key: 'move-skill-deploy-hidden' })
+  await ui.press({ key: 'off-skill-deploy' })
   expect(calls).toContainEqual(['hide', 'beta:deploy'])
   await ui.press({ key: 'tab-plugins' })
   await ui.press({ key: 'move-plugin-beta@mkt-native' })
   expect(calls).toContainEqual(['restore', '--id', 'm1'])
   expect(toasts).toContain('beta@mkt: Native; run /reload-plugins or restart Claude Code to apply')
+  await ui.unmount()
+})
+
+test('Off switches a native plugin off with the claude CLI', async ($, on) => {
+  const argvs: string[][] = []
+  on('process.run', (_$, e) => {
+    argvs.push([...e.argv])
+    return ran(e.argv[1] === 'status' ? JSON.stringify(STATUS) : 'ok')
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'off-plugin-alpha@mkt' })
+  expect(argvs).toContainEqual(['claude', 'plugin', 'disable', 'alpha@mkt'])
   await ui.unmount()
 })
 

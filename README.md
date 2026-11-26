@@ -626,6 +626,11 @@ places:
 - **Warden**: behind warden, found with `search` and `route`.
 - **Hidden**: behind warden, out of `search` and `route`; `use_skill` still loads it.
 
+The pane draws each item with an On/Off switch. Off disables a plugin in Claude
+Code (`claude plugin disable`) or hides a skill. An item that is on gets a
+second line choosing Native or Warden; a plugin's skills have no second line,
+since they move with their plugin. An MCP server is always on.
+
 Native to Warden runs `warden migrate ... --apply` for that one item, Warden to
 Native runs `warden restore` on the migration that moved it, and Warden and
 Hidden switch with `warden hide` and `warden unhide`. A plugin's skills move

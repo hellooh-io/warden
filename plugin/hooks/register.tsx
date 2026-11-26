@@ -24,32 +24,53 @@ const PLACE_HINT: Record<WardenPlace, string> = {
 
 type Run = (args: string[]) => Promise<{ ok: boolean; out: string }>
 
-/** The places a row offers: hidden only for a skill already behind warden. */
-export function placesFor(item: WardenItem): WardenPlace[] {
-  // A plugin's skills move with the plugin: only Warden and Hidden switch here once it is behind warden.
-  if (item.kind === 'skill' && item.plugin) return item.state === 'native' ? ['native'] : ['warden', 'hidden']
-  return item.kind === 'skill' && item.state !== 'native' ? ['native', 'warden', 'hidden'] : ['native', 'warden']
+/** Where Off puts an item: a plugin is disabled, a skill hidden; an MCP server has no Off. */
+export function offPlace(item: WardenItem): WardenPlace | null {
+  return item.kind === 'plugin' ? 'off' : item.kind === 'skill' ? 'hidden' : null
 }
 
-/** The CLI calls that move `item` to `to`, or a reason it cannot move. */
+export const isOn = (item: WardenItem) => item.state !== 'off' && item.state !== 'hidden'
+
+/** Where On puts an item that is off: a plugin back to native, a skill back behind warden. */
+export const onPlace = (item: WardenItem): WardenPlace => (item.kind === 'skill' ? 'warden' : 'native')
+
+/** The Native / Warden choice on the second line of an item that is on; a plugin's skill moves with its plugin. */
+export function placesFor(item: WardenItem): WardenPlace[] {
+  return item.kind === 'skill' && item.plugin ? [] : ['native', 'warden']
+}
+
+/** The CLI calls that move `item` to `to`, or a reason it cannot move. A step led by `@claude` runs the claude CLI. */
 export function planMove(item: WardenItem, to: WardenPlace): string[][] | string {
   if (item.state === to) return []
-  if (to === 'off') return 'warden does not switch plugins off; use /plugin disable'
-  if (item.kind === 'skill' && item.plugin && (item.state === 'native' || to === 'native'))
-    return `a plugin's skills move with it: move ${item.plugin} on the Plugins tab`
-  if (item.state === 'native' || item.state === 'off') {
-    if (item.kind === 'plugin' && item.state === 'off') return `${item.name} is disabled; enable it first`
-    if (to === 'hidden') return 'move it behind warden first'
-    const flag = item.kind === 'plugin' ? '--plugins' : item.kind === 'mcp' ? '--mcp' : '--skills'
-    return [['migrate', flag, item.name, '--apply']]
-  }
-  if (to === 'native') {
+  const migrate = () => [['migrate', item.kind === 'plugin' ? '--plugins' : item.kind === 'mcp' ? '--mcp' : '--skills', item.name, '--apply']]
+  const restore = () => {
     if (!item.migration) return `${item.name} was added to warden by hand; remove it from the registry to go native`
-    const steps = [['restore', '--id', item.migration]]
-    return item.state === 'hidden' && item.ref ? [['unhide', item.ref], ...steps] : steps
+    return [['restore', '--id', item.migration]]
   }
-  if (item.kind !== 'skill' || !item.ref) return 'only skills can be hidden'
-  return [[to === 'hidden' ? 'hide' : 'unhide', item.ref]]
+  if (item.kind === 'plugin') {
+    if (to === 'off') {
+      const back = item.state === 'warden' ? restore() : []
+      return typeof back === 'string' ? back : [...back, ['@claude', 'plugin', 'disable', item.name]]
+    }
+    if (to === 'hidden') return 'a plugin is switched off, not hidden'
+    const enable = item.state === 'off' ? [['@claude', 'plugin', 'enable', item.name]] : []
+    if (to === 'native') return item.state === 'off' ? enable : restore()
+    return [...enable, ...migrate()]
+  }
+  if (to === 'off') return 'only plugins switch off'
+  if (item.kind === 'mcp') return to === 'native' ? restore() : to === 'warden' ? migrate() : 'an MCP server cannot be hidden'
+  if (item.plugin) {
+    if (item.state === 'native') return `a plugin's skills move with it: move ${item.plugin} to Warden first`
+    if (to === 'native') return `a plugin's skills move with it: move ${item.plugin} to Native`
+    return [[to === 'hidden' ? 'hide' : 'unhide', item.ref ?? item.name]]
+  }
+  const ref = item.ref ?? item.name
+  if (item.state === 'native') return to === 'hidden' ? [...migrate(), ['hide', ref]] : migrate()
+  if (to === 'native') {
+    const back = restore()
+    return typeof back === 'string' || item.state !== 'hidden' ? back : [['unhide', ref], ...back]
+  }
+  return [[to === 'hidden' ? 'hide' : 'unhide', ref]]
 }
 
 // One cache for every plugin's $.warden, so a move from a host tab shows in warden's pane too.
@@ -83,8 +104,7 @@ function makeWarden(run: Run): Warden {
     move: async ({ kind, name, to }) => {
       const item = (await status({})).items.find(i => i.kind === kind && i.name === name)
       if (!item) return { ok: false, message: `warden does not list ${kind} ${name}` }
-      const native = to === 'native' || item.state === 'native'
-      const note = native && item.kind !== 'skill' ? '; run /reload-plugins or restart Claude Code to apply' : ''
+      const note = item.kind !== 'skill' ? '; run /reload-plugins or restart Claude Code to apply' : ''
       if (to === 'native' && item.migration) {
         // restore undoes the whole migration: say what else goes back with it.
         const others = (await status({})).items.filter(i => i !== item && i.kind !== 'skill' && i.migration === item.migration)
@@ -120,6 +140,10 @@ export const register: Register = (on, options) => {
         .then(r => r.stdout.trim())
         .catch(() => ''))
     const run: Run = async args => {
+      if (args[0] === '@claude') {
+        const c = await attempt(['claude'], args.slice(1), '')
+        return { ok: c.exitCode === 0, out: c.exitCode === 0 ? c.stdout : `${c.stderr}\n${c.stdout}` }
+      }
       let r = await attempt(argv, args, pythonPath)
       if (r.exitCode === 127 && /ENOENT|not found/.test(r.stderr) && !pythonPath) {
         const repo = await checkout()
@@ -156,18 +180,12 @@ export const register: Register = (on, options) => {
 
 type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button'>
 
-/** One segmented choice: the current place lit, the others pressable. */
-function choice($: EngineInterface, { Text, Button }: Els, item: WardenItem, place: WardenPlace, isBusy: boolean) {
-  const lit = item.state === place
-  const label = PLACE_LABEL[place]
-  const face = lit ? (
-    <Text inverse weight="semibold">{` ${label} `}</Text>
-  ) : (
-    <Text dimColor>{` ${label} `}</Text>
-  )
-  if (lit || isBusy) return face
+/** A pill: lit when `isLit`, pressable only when it is not lit and a press is given. */
+function pill($: EngineInterface, { Text, Button }: Els, key: string, label: string, isLit: boolean, press?: () => unknown) {
+  const face = isLit ? <Text inverse weight="semibold">{` ${label} `}</Text> : <Text dimColor>{` ${label} `}</Text>
+  if (isLit || !press) return face
   return (
-    <Button key={`move-${item.kind}-${item.name}-${place}`} plain label={label} dimColor onPress={() => moveFromPane($, item, place)}>
+    <Button key={key} plain label={label} dimColor onPress={press}>
       {face}
     </Button>
   )
@@ -236,22 +254,42 @@ export async function wardenView($: EngineInterface, els: Els) {
           )}
           {rows.map(item => {
             const isBusy = running === `${item.kind}:${item.name}`
+            const off = offPlace(item)
+            const on = isOn(item)
+            const locked = item.kind === 'skill' && item.plugin && item.state === 'native'
+            const places = on ? placesFor(item) : []
+            const autoPill = item.kind === 'skill' && item.state === 'warden' && (
+              <Button key={`auto-${item.name}`} plain label="Auto-start" dimColor={!item.auto_start} onPress={() => toggleAutoStart($, item)}>
+                {item.auto_start ? <Text inverse>{' Auto '}</Text> : <Text dimColor>{' Auto '}</Text>}
+              </Button>
+            )
             return (
-              <Box key={`row-${item.kind}-${item.name}`} flexDirection="row" alignItems="center" gap={2}>
-                <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                  <Text weight="medium">{item.name}</Text>
-                  <Text size="footnote" dimColor wrap="wrap">
-                    {isBusy ? 'working...' : item.description || PLACE_HINT[item.state]}
-                  </Text>
+              <Box key={`row-${item.kind}-${item.name}`} flexDirection="column" gap={0}>
+                <Box flexDirection="row" alignItems="center" gap={2}>
+                  <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+                    <Text weight="medium">{item.name}</Text>
+                    <Text size="footnote" dimColor wrap="wrap">
+                      {isBusy ? 'working...' : locked ? 'moves with its plugin' : item.description || PLACE_HINT[item.state]}
+                    </Text>
+                  </Box>
+                  <Box flexShrink={0} flexDirection="row" gap={1}>
+                    {off && !locked ? (
+                      <>
+                        {pill($, els, `on-${item.kind}-${item.name}`, 'On', on, isBusy ? undefined : () => moveFromPane($, item, onPlace(item)))}
+                        {pill($, els, `off-${item.kind}-${item.name}`, 'Off', !on, isBusy ? undefined : () => moveFromPane($, item, off))}
+                      </>
+                    ) : (
+                      <Text dimColor>{' On '}</Text>
+                    )}
+                  </Box>
                 </Box>
-                <Box flexShrink={0} flexDirection="row" gap={1}>
-                  {placesFor(item).map(p => choice($, els, item, p, isBusy))}
-                  {item.kind === 'skill' && item.state === 'warden' && (
-                    <Button key={`auto-${item.name}`} plain label="Auto-start" dimColor={!item.auto_start} onPress={() => toggleAutoStart($, item)}>
-                      {item.auto_start ? <Text inverse>{' Auto '}</Text> : <Text dimColor>{' Auto '}</Text>}
-                    </Button>
-                  )}
-                </Box>
+                {(places.length > 0 || autoPill) && (
+                  <Box flexDirection="row" alignItems="center" gap={1} paddingLeft={2}>
+                    {places.length > 0 && <Text size="footnote" dimColor>{'Loaded'}</Text>}
+                    {places.map(p => pill($, els, `move-${item.kind}-${item.name}-${p}`, PLACE_LABEL[p], item.state === p, isBusy ? undefined : () => moveFromPane($, item, p)))}
+                    {autoPill}
+                  </Box>
+                )}
               </Box>
             )
           })}
