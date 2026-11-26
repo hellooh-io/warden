@@ -66,6 +66,8 @@ def load_hooks(reg) -> dict:
 
 def save_hooks(reg, store: dict) -> None:
     p = hooks_path(reg)
+    if not p.exists() and not store.get("hooks") and not store.get("written"):
+        return  # nothing managed: never create the file
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps({"hooks": store.get("hooks", []), "written": store.get("written", [])},
                             indent=2), encoding="utf-8")

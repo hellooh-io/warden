@@ -3,6 +3,7 @@ import pathlib
 from dataclasses import dataclass, field
 from .claude_env import CARRIED, ClaudeEnv
 from . import registry as R
+from . import hooks as H
 
 @dataclass
 class MigrationPlan:
@@ -102,6 +103,17 @@ def _rollback(env: ClaudeEnv, actions: list, best_effort: bool = False) -> None:
             if not best_effort:
                 raise
 
+def _snapshot(path):
+    p = pathlib.Path(path)
+    return p.read_text(encoding="utf-8") if p.exists() else None
+
+def _put_back(path, text) -> None:
+    p = pathlib.Path(path)
+    if text is None:
+        p.unlink(missing_ok=True)
+    else:
+        p.write_text(text, encoding="utf-8")
+
 def apply_migration(env: ClaudeEnv, reg: R.Registry, plan: MigrationPlan, run_id, timestamp) -> dict:
     backup_dir = reg.path.parent / "backups"  # config dir, hermetic in tests
     # Pre-check every planned skill destination BEFORE touching anything on disk, so a
@@ -109,6 +121,12 @@ def apply_migration(env: ClaudeEnv, reg: R.Registry, plan: MigrationPlan, run_id
     for m in plan.move_personal_skills:
         if pathlib.Path(m["to"]).exists():
             raise FileExistsError(f"destination already exists: {m['to']}")
+    # Everything below runs in one try: on any failure config.json and hooks.json go back
+    # to these snapshots, the hook copies are re-synced from them, and the Claude-side
+    # actions roll back, so no failure leaves Claude-side changes without a manifest.
+    cfg_snap, hooks_snap = _snapshot(reg.path), _snapshot(R.hooks_path(reg))
+    store = R.load_hooks(reg)
+    new_hooks = store["hooks"] + [h for h in plan.route_hooks if h not in store["hooks"]]
     actions, backups = [], {}
     try:
         for key in plan.disable_plugins:
@@ -119,31 +137,51 @@ def apply_migration(env: ClaudeEnv, reg: R.Registry, plan: MigrationPlan, run_id
             if a.get("backup"): backups[str(env.claude_json)] = a["backup"]
         for m in plan.move_personal_skills:
             actions.append(env.move_personal_skill(m["name"], pathlib.Path(m["to"]).parent, backup_dir, run_id))
+        synced = H.sync_hooks(env, {"hooks": new_hooks, "written": store["written"]}, backup_dir, run_id)
+        if synced["backup"]: backups.setdefault(str(env.settings), synced["backup"])
+        R.save_hooks(reg, synced)
+        # Register in the durable registry, recording ONLY the entries this run actually
+        # added (dedup returns False for pre-existing ones) so restore de-registers exactly
+        # what it registered — never a shared/pre-existing dir.
+        added_mcp = [name for name, conf in plan.register_mcp.items()
+                     if R.add_mcp_server(reg, name, conf.get("command"), conf.get("args"), conf.get("env"))]
+        added_dirs = [d for d in plan.register_skill_dirs if R.add_skill_dir(reg, d)]
+        added_keep = [k for k in plan.keep_plugins if k not in reg.skills_only_plugins]
+        reg.skills_only_plugins.extend(added_keep)
+        manifest = {
+            "id": run_id, "created": timestamp,
+            "registered": {"mcp_servers": added_mcp, "skill_dirs": added_dirs, "skills_only_plugins": added_keep},
+            "claude_actions": actions, "backups": backups,
+        }
+        reg.migrations.append(manifest)
+        R.save_registry(reg)
     except Exception:
+        _put_back(reg.path, cfg_snap)
+        _put_back(R.hooks_path(reg), hooks_snap)
+        fresh = R.load_registry(reg.path)  # the in-memory registry matches the file again
+        fresh.path = reg.path
+        reg.__dict__.update(fresh.__dict__)
+        try:  # take out any copies this run wrote, back to the restored hooks.json
+            H.sync_hooks(env, R.load_hooks(reg), None, run_id,
+                         extra_remove=[H.copy_entry(h, env.home) for h in new_hooks])
+        except Exception:
+            pass  # never mask the original failure
         _rollback(env, actions, best_effort=True)  # undo partial work, then propagate original
         raise
-    # Claude side fully applied. Register in the durable registry, recording ONLY the
-    # entries this run actually added (dedup returns False for pre-existing ones) so
-    # restore de-registers exactly what it registered — never a shared/pre-existing dir.
-    added_mcp = [name for name, conf in plan.register_mcp.items()
-                 if R.add_mcp_server(reg, name, conf.get("command"), conf.get("args"), conf.get("env"))]
-    added_dirs = [d for d in plan.register_skill_dirs if R.add_skill_dir(reg, d)]
-    added_keep = [k for k in plan.keep_plugins if k not in reg.skills_only_plugins]
-    reg.skills_only_plugins.extend(added_keep)
-    manifest = {
-        "id": run_id, "created": timestamp,
-        "registered": {"mcp_servers": added_mcp, "skill_dirs": added_dirs, "skills_only_plugins": added_keep},
-        "claude_actions": actions, "backups": backups,
-    }
-    reg.migrations.append(manifest)
-    R.save_registry(reg)
     return manifest
 
 def restore(env: ClaudeEnv, reg: R.Registry, run_id) -> bool:
     manifest = next((m for m in reg.migrations if m.get("id") == run_id), None)
     if manifest is None:
         return False
-    _rollback(env, manifest["claude_actions"])  # reverse the recorded Claude-side actions
+    _rollback(env, manifest["claude_actions"])  # reverse the recorded Claude-side actions; raises to keep the manifest
+    # Only after the rollback succeeded: drop the hooks of the plugins this run disabled
+    # and re-sync. Copies come from what stays in hooks.json, so restoring runs out of
+    # order never removes hooks another run still needs.
+    disabled = {a["key"] for a in manifest["claude_actions"] if a.get("type") == "disable_plugin"}
+    store = R.load_hooks(reg)
+    store["hooks"] = [h for h in store["hooks"] if h.get("plugin") not in disabled]
+    R.save_hooks(reg, H.sync_hooks(env, store, None, run_id))
     for name in manifest["registered"]["mcp_servers"]:
         R.remove(reg, "mcp", name)
     for d in manifest["registered"]["skill_dirs"]:
