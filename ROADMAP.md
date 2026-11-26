@@ -32,9 +32,9 @@ this goal. This document changes over time. Open an issue to propose a change.
   - Done: per-tool description normalization (`routing.descriptions`, set
     with `warden routing describe` or `admin` `set_routing`). A measured
     example on the web catalog took model2vec from 5/8 to 8/8.
-  - Changed: `routing.engine` replaces `routing.semantic` (a stored
-    `routing.semantic` is now a validation error that names the rename), candidate
-    reasons start with the engine name (`model2vec 0.71`), and `warden engine`
+  - Changed: `routing.engine` replaces `routing.semantic` (a leftover
+    `routing.semantic` key is ignored), candidate reasons start with the engine
+    name (`model2vec 0.71`), and `warden engine`
     replaces `warden semantic download|eval` and `warden routing semantic
     on|off`. A routing name with `/` is read as `server/name`. A tool whose own
     name contains `/` must now be listed as `server/name` (`x/a/b`); a bare

@@ -170,8 +170,8 @@ subcommand is `serve`.
 | `warden routing add-rule --ext <e...> \| --glob <g> [--prefer <n...>] [--exclude <n...>]` | Adds a per-file routing rule. |
 | `warden engine list` | Prints each decision engine, whether it can run here (and why not), and why you would select it. It checks the package and the weight files without loading a model. Refer to [Choosing a decision engine](#choosing-a-decision-engine). |
 | `warden engine use <name> [--tie-window <f>] [--top-k <n>] [--option <key>=<value> ...]` | Writes `routing.engine`. `<name>` is a built-in engine or `module:attr`. The same engine's stored settings are kept; another engine replaces them. |
-| `warden engine download [<name>]` | Fetches an engine's pinned weights (default `model2vec`). It prints the path to stderr. |
-| `warden engine eval [--engine <name>]` | Runs the route eval set through `fuzzy` and each available engine, a configured `module:attr` engine included. It needs a source checkout. It exits 1 when model2vec misses a shovel case (the others are report-only), and 2 when it cannot run (no engine beside fuzzy available, an unknown or unavailable engine, or not a source checkout). |
+| `warden engine download [<name>]` | Fetches an engine's weights (default `model2vec`): the configured `model`/`revision` when that engine is configured with them, else its pin. It prints the path to stderr. |
+| `warden engine eval [--engine <name>]` | Runs the route eval set through `fuzzy` (always the baseline column) and each available engine, a configured `module:attr` engine included. An engine whose results carry a `delegate` instruction is skipped with a note, since your agent makes its pick. It needs a source checkout. It exits 1 when model2vec misses a shovel case (the others are report-only), and 2 when it cannot run (no engine beside fuzzy available, an unknown or unavailable engine, or not a source checkout). |
 | `warden auto-start list` | Prints the Skills that load at every session start. |
 | `warden auto-start add <name...>` | Marks Skills to load at every session start. Restart the client to apply. |
 | `warden auto-start remove <name...>` | Stops the Skills from loading at every session start. |
@@ -308,10 +308,9 @@ each, under their locked routing config. These are the numbers each engine got:
 | `fuzzy` | 3/8 | 2/8 |
 | `model2vec` (`potion-base-32M`) | 8/8 | 5/8 |
 | `laya` (vega engine, zero-shot) | 4/8 (4 abstain) | 0/8 (7 abstain) |
-| `delegate` | n/a | n/a |
 
-An abstain is not a pass. `delegate` gets no number because the pick is made by
-your agent's subagent, not by warden.
+An abstain is not a pass. `delegate` has no number: the pick is made by your
+agent's subagent, not by warden, so the eval skips it.
 
 #### fuzzy (the default)
 
@@ -344,8 +343,8 @@ warden engine use model2vec
   The first route loads the model (about 0.2 s); after that a route takes well
   under a millisecond.
 - Needs: the downloaded weights. Options: `model` and `revision`, set together
-  or not at all. `warden engine download` fetches only the default pin, so a
-  custom model must already be in the Hugging Face cache.
+  or not at all. `warden engine download model2vec` fetches the configured
+  `model`/`revision` when they are set, else the default pin.
 - Avoid it when your tool descriptions are long and overlap. The web search
   tools keep the top scores within a few hundredths, and three of 8 web cases
   pick the wrong tool:
@@ -375,9 +374,12 @@ warden engine use laya
 - Costs: about 1.84 GB of weights plus torch. The first route loads the model
   (about 2 s on the Mac that ran the eval); after that a route takes tens of
   milliseconds.
-- Needs: both pinned snapshots in the local cache. The download also links the
-  reader as `<hub cache>/warden-vega/<revision>/Qwen3.5-0.8B`, the name vega
-  checks. Options: `model` and `revision`, as for model2vec.
+- Needs: both pinned snapshots in the local cache. Only the download writes
+  the reader link, `<hub cache>/warden-vega/<revision>/Qwen3.5-0.8B` (the name
+  vega checks); `route` and `engine list` only check it, so a read-only cache
+  works, and a missing or stale link reads as "run: warden engine download
+  laya". Options: `model` and `revision`, as for model2vec; the download takes
+  the configured engine pin, and the reader stays pinned.
 - How it decides: it asks one choice question (`agent.predict`) over up to 8
   candidates (the fuzzy top 5 and the model2vec top 5). Each option is the
   candidate's name and its first sentence (vega cuts an option at 32 tokens),
@@ -418,8 +420,9 @@ small, cheap subagent and call the tool it picks.
 - Costs: nothing in warden. Each route costs your agent one subagent call.
 - Needs: an agent that can start a subagent. Install `warden[semantic]` and
   download its weights too if you want model2vec to rank the list. Option:
-  `max_candidates`, an integer from 1 to 100, default 20. It replaces `top_k`,
-  which delegate ignores.
+  `max_candidates`, an integer from 1 to 100, default 20. It replaces `top_k`:
+  delegate has no tie window and no `top_k`, and rejects both, in config and
+  on `warden engine use`.
 - Avoid it when you want `route` to answer by itself, when an extra model call
   per route is too slow or too costly, or when your catalog is large enough
   that 20 descriptions make the subagent's prompt costly (lower
@@ -440,17 +443,17 @@ small, cheap subagent and call the tool it picks.
 - Any other key is the engine's own option. An engine rejects keys it does not
   know.
 
-`fuzzy` ignores `tie_window` and `top_k`, and `delegate` ignores `top_k`. For
-the other engines, each candidate's `score` is the engine's raw score, rounded
-to 4 places, and its `reasons` start with the configured engine name and the
-score, for example `model2vec 0.71`, `laya 0.79` or `my_engine:WordMatch 1.00`.
+`tie_window` and `top_k` are filled in only for an engine that uses them.
+`fuzzy` ignores them, and `delegate` rejects them. For the other engines, each
+candidate's `score` is the engine's raw score, rounded to 4 places, and its
+`reasons` start with the configured engine name and the score, for example
+`model2vec 0.71`, `laya 0.79` or `my_engine:WordMatch 1.00`.
 
-A stored `routing.semantic` block from before engines existed is an error that
-names the config file: `routing.semantic in <path> was renamed to
-routing.engine; run warden engine use <name>`. `route` and the `routing` and
-`engine` commands refuse to run until you fix it; `warden engine use <name>` (or
-`admin` `set_routing` with an `engine` key) drops the old block and writes the
-new one.
+An engine's code never locks your config. `warden engine use` and `admin`
+`set_routing` with an `engine` key replace the stored engine block without
+validating the old one. Reading the config does not run the engine's
+`validate`: `route` runs it once per call, and an engine that will not import
+or build, or rejects its stored options, falls back to `fuzzy` with a reason.
 
 **Tie-break.** Configuration decides only near-ties: candidates within
 `tie_window` of the top raw score. A context-matched rule `prefer` wins anywhere
@@ -491,18 +494,24 @@ short descriptions can do, not as a held-out result.
 
 #### Build your own
 
-An engine is any object with a `name`, a one-line `summary`, and three methods.
+An engine is any object with a `name`, a one-line `summary`, and three methods
+(`fuzzy` is the built-in path inside routing, so it is the one engine without a
+`rank`).
 `validate(options)` checks the engine's own config keys and raises
 `ValueError` on one it does not know. `available(options)` returns
 `(ok, why)`, offline, and never raises. `rank(task, entries, options)` returns
 a `Decision`: a list of `(score, entry)` pairs, best first. A `Decision` can
 also carry `abstain` (a reason to return `chosen: null`), `decided` (skip the
 tie-break), `delegate` (an instruction for the agent) and `reasons` (one
-reason per pair, in place of the default `<engine> <score>`). An engine with
+human-readable reason per pair, in the same order; it follows its pair through
+routing's sort and replaces the default `<engine> <score>`). An engine with
 weights can add `download(options)`, which `warden engine download` calls.
-`options` holds every `routing.engine` key except `name`, `tie_window` and
-`top_k`. Add an optional `installed(options)` that returns `(ok, why)` without
-loading a model, and `warden engine list` uses it in place of `available`.
+`options` holds every `routing.engine` key except `name` and the shared keys
+the engine uses. Set `shared_keys = ()` on an engine that does not use
+`tie_window` and `top_k`; they then reach its `validate` like any other key.
+Add an optional `installed(options)` that returns `(ok, why)` without loading a
+model, and `warden engine list` and `warden engine use` call it in place of
+`available`.
 Import optional dependencies inside the methods. warden sends anything your
 engine prints to stderr, because stdout is the MCP transport. If your engine
 fails to import, its `validate` breaks, or it raises (`SystemExit` included),
