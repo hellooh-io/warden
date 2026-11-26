@@ -189,11 +189,17 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         for key in ("mode", "priority_order", "exclude", "rules", "descriptions"):
             if key in params:
                 block[key] = params[key]
-        if "semantic" in params:
-            sem = params["semantic"]
-            if isinstance(sem, dict):  # merge, so a toggle keeps model/revision/tie_window; None clears a key
-                sem = {k: v for k, v in {**block.get("semantic", {}), **sem}.items() if v is not None}
-            block["semantic"] = sem
+        if "engine" in params:
+            eng = params["engine"]
+            if isinstance(eng, dict):  # merge onto the same engine's block; None clears a key
+                stored = block.get("engine", {})
+                if eng.get("name", stored.get("name")) == stored.get("name"):
+                    eng = {**stored, **eng}
+                eng = {k: v for k, v in eng.items() if v is not None}
+            if eng is None:
+                block.pop("engine", None)  # back to fuzzy, the default
+            else:
+                block["engine"] = eng
         _routing.save_routing(reg, block)
         return _routing.load_routing(reg)
     if action == "register_mcp":

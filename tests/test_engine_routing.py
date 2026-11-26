@@ -1,4 +1,4 @@
-"""plan_route with routing.semantic: a fake backend (no extras), plus the real-model gate.
+"""plan_route with routing.engine: a fake engine (no extras), plus the real-model gate.
 
 The gate runs only when model2vec is installed and the pinned snapshot is already
 in the local Hugging Face cache (read-only, no network).
@@ -13,10 +13,11 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.test_routing import _catalog
-from warden import semantic
+from tests.fixtures.fake_engine import patch_engines
+from warden.engines import Decision, model2vec
 from warden.routing import _validate_routing, plan_route, render_route
 
-HAVE_M2V = semantic.available()[0]
+HAVE_M2V = model2vec.available()[0]
 
 
 def _entries(n):
@@ -25,39 +26,39 @@ def _entries(n):
 
 
 def _backend(scores, abstain=None, seen=None):
-    """A backend scoring entries by name from ``scores`` (default 0.0)."""
+    """An engine scoring entries by name from ``scores`` (default 0.0)."""
     def rank(task, entries, **kwargs):
         if seen is not None:
             seen.extend(qualified(e) for e in entries)
-        out = semantic.Ranked((scores.get(e["name"], 0.0), e) for e in entries)
+        out = Decision((scores.get(e["name"], 0.0), e) for e in entries)
         out.sort(key=lambda p: p[0], reverse=True)
         out.abstain = abstain
         return out
     return {"model2vec": (rank, lambda **kw: (True, "ok"))}
 
 
-def _routing(semantic_block=None, **overrides):
+def _routing(engine_block=None, **overrides):
     block = {"mode": "auto", "priority_order": [], "exclude": [], "rules": [],
-             "semantic": {"enabled": True, **(semantic_block or {})}}
+             "engine": {"name": "model2vec", **(engine_block or {})}}
     block.update(overrides)
     return _validate_routing(block)
 
 
 def _route(catalog, routing, scores, task="anything", context=None, mode=None, **kw):
-    with mock.patch.dict(semantic.BACKENDS, _backend(scores, **kw)):
+    with patch_engines(_backend(scores, **kw)):
         return plan_route(catalog, task, context, routing, mode)
 
 
-class SemanticRouteTests(unittest.TestCase):
+class EngineRouteTests(unittest.TestCase):
     def test_description_override_reaches_backend_entries(self):
         seen_desc = []
 
         def rank(task, entries, **kwargs):
             seen_desc.extend(e["description"] for e in entries)
-            return semantic.Ranked((0.5, e) for e in entries)
+            return Decision((0.5, e) for e in entries)
         catalog = _entries(2)
         routing = _routing(descriptions={"s0/t0": "short one", "t1": "short two"})
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (rank, lambda **kw: (True, "ok"))}):
+        with patch_engines({"model2vec": (rank, lambda **kw: (True, "ok"))}):
             plan_route(catalog, "x", None, routing, None)
         self.assertEqual(seen_desc, ["short one", "short two"])
         self.assertEqual([e["description"] for e in catalog], ["tool 0", "tool 1"])
@@ -157,9 +158,9 @@ class FallbackTests(unittest.TestCase):
         with mock.patch("sys.stderr", new_callable=io.StringIO):  # the once-per-process fallback warning
             return plan_route(_catalog(), "create a github issue", None, routing, None)
 
-    def test_semantic_absent_is_unchanged(self):
+    def test_engine_absent_is_unchanged(self):
         base = _validate_routing({})
-        self.assertNotIn("semantic", base)
+        self.assertNotIn("engine", base)
         got = self._lexical(base)
         self.assertEqual(got, self._lexical({"mode": "auto", "priority_order": [], "exclude": [], "rules": []}))
         self.assertFalse(any("semantic" in r for c in got["candidates"] for r in c["reasons"]))
@@ -171,31 +172,31 @@ class FallbackTests(unittest.TestCase):
                          [(c["name"], c["score"]) for c in base["candidates"]])
         self.assertEqual(got["chosen"]["name"], base["chosen"]["name"])
         last = got["chosen"]["reasons"][-1]
-        self.assertTrue(last.startswith("semantic unavailable: ") and last.endswith("; lexical fallback"), last)
+        self.assertTrue(last.startswith("engine model2vec unavailable: ") and last.endswith("; fuzzy fallback"), last)
         self.assertIn(why_part, last)
 
-    def test_disabled_is_identical_to_absent(self):
+    def test_explicit_fuzzy_is_identical_to_absent(self):
         with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
-            got = plan_route(_catalog(), "create a github issue", None, _routing({"enabled": False}), None)
+            got = plan_route(_catalog(), "create a github issue", None, _routing({"name": "fuzzy"}), None)
         self.assertEqual(got, self._lexical(_validate_routing({})))
         self.assertEqual(err.getvalue(), "")
 
     def test_non_finite_score_falls_back(self):
-        with mock.patch.dict(semantic.BACKENDS, _backend({"create_issue": float("nan")})):
+        with patch_engines(_backend({"create_issue": float("nan")})):
             self._assert_fallback(_routing(), "non-finite")
 
     def test_fallback_warns_once_on_stderr(self):
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "why-once-xyz"))}), \
+        with patch_engines({"model2vec": (None, lambda **kw: (False, "why-once-xyz"))}), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             plan_route(_catalog(), "zzz no match", None, _routing(), None)  # zero candidates
             plan_route(_catalog(), "zzz no match", None, _routing(), None)
-        self.assertEqual(err.getvalue(), "warden: semantic unavailable: why-once-xyz; lexical fallback\n")
+        self.assertEqual(err.getvalue(), "warden: engine model2vec unavailable: why-once-xyz; fuzzy fallback\n")
 
     def test_exception_warning_keyed_on_type_not_message(self):
         n = iter(range(100))
         def boom(task, entries, **kw):
             raise LookupError(f"varying {next(n)}")
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (boom, lambda **kw: (True, "ok"))}), \
+        with patch_engines({"model2vec": (boom, lambda **kw: (True, "ok"))}), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             for _ in range(3):
                 plan_route(_catalog(), "zzz", None, _routing(), None)
@@ -205,39 +206,42 @@ class FallbackTests(unittest.TestCase):
         class Broken(io.StringIO):
             def write(self, s):
                 raise OSError("closed")
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "why-broken-xyz"))}), \
+        with patch_engines({"model2vec": (None, lambda **kw: (False, "why-broken-xyz"))}), \
                 mock.patch("sys.stderr", new=Broken()):
             got = plan_route(_catalog(), "create a github issue", None, _routing(), None)
         self.assertIn("why-broken-xyz", got["chosen"]["reasons"][-1])
 
     def test_unavailable_falls_back_with_reason(self):
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "no weights"))}):
+        with patch_engines({"model2vec": (None, lambda **kw: (False, "no weights"))}):
             self._assert_fallback(_routing(), "no weights")
 
     def test_exception_falls_back_with_reason(self):
         def boom(task, entries, **kw):
             raise RuntimeError("kaboom")
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (boom, lambda **kw: (True, "ok"))}):
+        with patch_engines({"model2vec": (boom, lambda **kw: (True, "ok"))}):
             self._assert_fallback(_routing(), "RuntimeError: kaboom")
 
-    def test_unregistered_laya_falls_back_with_reason(self):
-        with mock.patch.dict(semantic.BACKENDS):
-            del semantic.BACKENDS["laya"]
-            self._assert_fallback(_routing({"backend": "laya"}), "backend 'laya'")
+    def test_unimportable_engine_falls_back_with_reason(self):
+        routing = _routing({"name": "no_such_module_xyz:Engine"})
+        self.assertEqual(routing["engine"]["name"], "no_such_module_xyz:Engine")  # kept, so route() can say why
+        with mock.patch("sys.stderr", new_callable=io.StringIO):
+            got = plan_route(_catalog(), "create a github issue", None, routing, None)
+        self.assertEqual(got["reason"], "engine no_such_module_xyz:Engine unavailable: ModuleNotFoundError: "
+                                        "No module named 'no_such_module_xyz'; fuzzy fallback")
 
     def test_fallback_sets_top_level_reason_even_with_no_candidates(self):
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, lambda **kw: (False, "why-top-xyz"))}):
+        with patch_engines({"model2vec": (None, lambda **kw: (False, "why-top-xyz"))}):
             empty = self._lexical_task(_routing(), "zzz no match")
             hit = self._lexical(_routing())
-        msg = "semantic unavailable: why-top-xyz; lexical fallback"
+        msg = "engine model2vec unavailable: why-top-xyz; fuzzy fallback"
         self.assertEqual(empty, {"mode": "auto", "single_option": False, "chosen": None,
                                  "candidates": [], "reason": msg})
         self.assertEqual(hit["reason"], msg)
         self.assertEqual(hit["chosen"]["reasons"][-1], msg)  # per-candidate reason kept
         self.assertIn(f"reason: {msg}", render_route(empty))
 
-    def test_no_reason_when_absent_disabled_or_semantic_ran(self):
-        for routing in (_validate_routing({}), _routing({"enabled": False})):
+    def test_no_reason_when_absent_fuzzy_or_engine_ran(self):
+        for routing in (_validate_routing({}), _routing({"name": "fuzzy"})):
             self.assertNotIn("reason", self._lexical_task(routing, "zzz no match"))
             self.assertNotIn("reason", self._lexical(routing))
         self.assertNotIn("reason", _route(_entries(2), _routing(), {"t0": 0.9}))
@@ -252,7 +256,7 @@ class FallbackTests(unittest.TestCase):
         def avail(**kw):
             calls.append(kw)
             return False, "x"
-        with mock.patch.dict(semantic.BACKENDS, {"model2vec": (None, avail)}):
+        with patch_engines({"model2vec": (None, avail)}):
             self._lexical(_routing({"model": "m", "revision": "r"}))
             self._lexical(_routing())
         self.assertEqual(calls, [{"model": "m", "revision": "r"}, {}])
@@ -262,7 +266,7 @@ class FallbackTests(unittest.TestCase):
 class RealModelGateTests(unittest.TestCase):
     def test_shovels_all_cases_pick_expected(self):
         cat = CATALOGS["shovels"]
-        routing = _validate_routing({**cat["routing"], "semantic": {"enabled": True}})
+        routing = _validate_routing({**cat["routing"], "engine": {"name": "model2vec"}})
         for case in cat["cases"]:
             with self.subTest(task=case["task"]):
                 got = plan_route(cat["entries"], case["task"], None, routing, None)

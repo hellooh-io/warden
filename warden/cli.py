@@ -3,7 +3,6 @@ from . import registry as R
 from .claude_env import ClaudeEnv
 from .config import writable_config_path
 from . import migrate as M
-from .semantic import BACKEND_NAMES
 
 def build_parser():
     p = argparse.ArgumentParser(prog="warden")
@@ -57,18 +56,20 @@ def build_parser():
     ar.add_argument("--glob", default=None)
     ar.add_argument("--prefer", nargs="*", default=None)
     ar.add_argument("--exclude", nargs="*", default=None)
-    rs = rtsub.add_parser("semantic", help="turn semantic routing on or off (other settings are kept)")
-    rs.add_argument("state", choices=["on", "off"])
-    rs.add_argument("--backend", choices=list(BACKEND_NAMES), default=None)
-    rs.add_argument("--tie-window", type=float, default=None)
-    rs.add_argument("--top-k", type=int, default=None)
 
-    se = sub.add_parser("semantic")
-    sesub = se.add_subparsers(dest="semantic_cmd")
-    sd = sesub.add_parser("download", help="fetch the pinned weights (path printed to stderr)")
-    sd.add_argument("--backend", choices=list(BACKEND_NAMES), default="model2vec")
-    sv = sesub.add_parser("eval", help="run the route eval set (needs a source checkout)")
-    sv.add_argument("--backend", choices=list(BACKEND_NAMES), default=None)
+    en = sub.add_parser("engine", help="choose and inspect the decision engine route() uses")
+    ensub = en.add_subparsers(dest="engine_cmd")
+    ensub.add_parser("list", help="each engine's availability and summary")
+    eu = ensub.add_parser("use", help="write routing.engine")
+    eu.add_argument("name", help="a built-in engine or module:attr")
+    eu.add_argument("--tie-window", type=float, default=None)
+    eu.add_argument("--top-k", type=int, default=None)
+    eu.add_argument("--option", action="append", default=[], metavar="KEY=VALUE",
+                    help="an engine option (a string value); repeat for more")
+    ed = ensub.add_parser("download", help="fetch an engine's pinned weights (path printed to stderr)")
+    ed.add_argument("name", nargs="?", default="model2vec")
+    ev = ensub.add_parser("eval", help="run the route eval set (needs a source checkout)")
+    ev.add_argument("--engine", default=None)
     return p
 
 def _now():
@@ -105,8 +106,6 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         from .server import mcp, apply_startup_instructions
         apply_startup_instructions()  # fold auto_start Skills in before the client reads instructions
         mcp.run(); return 0
-    if cmd == "semantic":
-        return _run_semantic(args)
     if cmd == "init":
         init_home = pathlib.Path(env.get("HOME") or pathlib.Path.home())
         init_cwd = pathlib.Path(cwd) if cwd is not None else pathlib.Path.cwd()
@@ -146,6 +145,8 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         return _run_routing(args, reg)
     if cmd == "auto-start":
         return _run_auto_start(args, reg)
+    if cmd == "engine":
+        return _run_engine(args, reg)
     return 2
 
 def _dedupe(seq):
@@ -189,7 +190,7 @@ def _run_routing(args, reg) -> int:
     from .routing import load_routing, save_routing
     sub = args.routing_cmd
     if sub is None:
-        print("usage: warden routing {show,set-mode,prefer,exclude,describe,add-rule,semantic}", file=sys.stderr)
+        print("usage: warden routing {show,set-mode,prefer,exclude,describe,add-rule}", file=sys.stderr)
         return 2
     block = load_routing(reg)  # validated, defaults filled
     if sub == "show":
@@ -236,24 +237,6 @@ def _run_routing(args, reg) -> int:
             rule["exclude"] = args.exclude
         block["rules"].append(rule)
         save_routing(reg, block); print("added routing rule"); return 0
-    if sub == "semantic":
-        sem = dict(block.get("semantic") or {})  # merge onto the stored block
-        sem["enabled"] = args.state == "on"
-        for key, value in (("backend", args.backend), ("tie_window", args.tie_window), ("top_k", args.top_k)):
-            if value is not None:
-                sem[key] = value
-        block["semantic"] = sem
-        try:
-            save_routing(reg, block)
-        except ValueError as exc:
-            print(f"routing semantic: {exc}", file=sys.stderr); return 2
-        print(f"semantic: {json.dumps(reg.routing['semantic'])}")
-        from .semantic import BACKENDS
-        backend = reg.routing["semantic"]["backend"]
-        if backend not in BACKENDS:
-            print(f"note: backend {backend!r} is not available in this build; route() will fall back "
-                  "to lexical", file=sys.stderr)
-        return 0
     return 2
 
 
@@ -263,28 +246,104 @@ def _eval_fixture_path():
     return pathlib.Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "route_eval.py"
 
 
-def _run_semantic(args) -> int:
-    from . import semantic
-    sub = args.semantic_cmd
+def _engine_names(block):
+    """The built-ins, plus the configured engine when it is a module:attr path."""
+    from .engines import BUILTINS
+    names = list(BUILTINS)
+    if block and block["name"] not in names:
+        names.append(block["name"])
+    return names
+
+
+def _engine_options(block, name):
+    """The configured options for ``name``; any other engine runs on its defaults."""
+    from .routing import ENGINE_DEFAULTS
+    if not block or block["name"] != name:
+        return {}
+    return {k: v for k, v in block.items() if k != "name" and k not in ENGINE_DEFAULTS}
+
+
+def _load(name):
+    """``(engine, why)``; engine is None when it will not load."""
+    from .engines import get_engine
+    try:
+        return get_engine(name), ""
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
+def _probe(name, options):
+    """``(engine, ok, why)``; engine is None when it will not load."""
+    engine, why = _load(name)
+    if engine is None:
+        return None, False, why
+    try:
+        ok, why = engine.available(options)
+    except Exception as exc:  # available() must not raise; a custom one might
+        ok, why = False, f"{type(exc).__name__}: {exc}"
+    return engine, ok, why
+
+
+def _run_engine(args, reg) -> int:
+    from .routing import load_routing, save_routing
+    sub = args.engine_cmd
     if sub is None:
-        print("usage: warden semantic {download,eval}", file=sys.stderr)
+        print("usage: warden engine {list,use,download,eval}", file=sys.stderr)
         return 2
-    if sub == "download":
-        if args.backend not in semantic.DOWNLOADS:
-            print(f"backend {args.backend!r} is not available in this build", file=sys.stderr); return 2
+    block = load_routing(reg)
+    configured = block.get("engine")
+    if sub == "list":
+        active = configured["name"] if configured else "fuzzy"
+        for name in _engine_names(configured):
+            engine, ok, why = _probe(name, _engine_options(configured, name))
+            mark = " (active)" if name == active else ""
+            print(f"{name}{mark}: {'available' if ok else 'unavailable: ' + why}")
+            if engine is not None:
+                print(f"    {getattr(engine, 'summary', '')}")
+        return 0
+    if sub == "use":
+        eng = dict(configured) if configured and configured["name"] == args.name else {}
+        eng["name"] = args.name
+        for key, value in (("tie_window", args.tie_window), ("top_k", args.top_k)):
+            if value is not None:
+                eng[key] = value
+        for kv in args.option:
+            if "=" not in kv:
+                print(f"invalid --option '{kv}' (expected KEY=VALUE)", file=sys.stderr); return 2
+            k, v = kv.split("=", 1); eng[k] = v
+        engine, why = _load(args.name)
+        if engine is None:
+            print(f"engine use: cannot load {args.name!r}: {why}", file=sys.stderr); return 2
+        block["engine"] = eng
         try:
-            path = semantic.DOWNLOADS[args.backend]()
+            save_routing(reg, block)
+        except ValueError as exc:
+            print(f"engine use: {exc}", file=sys.stderr); return 2
+        print(f"engine: {json.dumps(reg.routing['engine'])}")
+        _, ok, why = _probe(args.name, _engine_options(reg.routing["engine"], args.name))
+        if not ok:
+            print(f"note: engine {args.name} unavailable: {why}; route() will fall back to fuzzy",
+                  file=sys.stderr)
+        return 0
+    if sub == "download":
+        engine, why = _load(args.name)
+        if engine is None:
+            print(f"engine {args.name!r} will not load: {why}", file=sys.stderr); return 2
+        if not hasattr(engine, "download"):
+            print(f"engine {args.name!r} has nothing to download", file=sys.stderr); return 2
+        try:
+            path = engine.download({})
         except Exception as exc:
             print(f"download failed: {type(exc).__name__}: {exc}", file=sys.stderr); return 1
         print(path, file=sys.stderr); return 0
     if sub == "eval":
-        return _run_eval(args, semantic)
+        return _run_eval(args, configured)
     return 2
 
 
-def _run_eval(args, semantic) -> int:
+def _run_eval(args, configured) -> int:
     import importlib.util
-    from .routing import SEMANTIC_DEFAULTS, plan_route
+    from .routing import ENGINE_DEFAULTS, plan_route
     path = _eval_fixture_path()
     if not path.is_file():
         print(f"eval set not found at {path}: eval runs from a source checkout", file=sys.stderr)
@@ -293,22 +352,23 @@ def _run_eval(args, semantic) -> int:
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
 
-    backends = []
-    for name in [args.backend] if args.backend else list(semantic.BACKENDS):
-        if name not in semantic.BACKENDS:
-            print(f"backend {name!r} is not available in this build", file=sys.stderr); return 2
-        ok, why = semantic.BACKENDS[name][1]()
+    ranked = []  # engines that pick a tool here, beside fuzzy
+    for name in [args.engine] if args.engine else _engine_names(configured):
+        if name == "fuzzy":
+            continue
+        engine, ok, why = _probe(name, _engine_options(configured, name))
         if ok:
-            backends.append(name)
-        elif args.backend:
-            print(f"backend {name!r} unavailable: {why}", file=sys.stderr); return 2
+            ranked.append(name)
+        elif args.engine:
+            print(f"engine {name!r} unavailable: {why}", file=sys.stderr); return 2
         else:
-            print(f"skipping backend {name!r}: {why}", file=sys.stderr)
-    if not backends:
-        print("no semantic backend available (install warden[semantic], then run: warden semantic download)", file=sys.stderr)
+            print(f"skipping engine {name!r}: {why}", file=sys.stderr)
+    if not ranked:
+        print("no engine to evaluate beside fuzzy (install warden[semantic], then run: "
+              "warden engine download model2vec)", file=sys.stderr)
         return 2
 
-    scorers = ["lexical"] + backends
+    scorers = ["fuzzy"] + ranked
     gate_missed = False
     for cat_name, cat in fixture.CATALOGS.items():
         rows, passed = [], dict.fromkeys(scorers, 0)
@@ -316,24 +376,23 @@ def _run_eval(args, semantic) -> int:
             cells = []
             for scorer in scorers:
                 routing = dict(cat["routing"])
-                if scorer != "lexical":
-                    routing["semantic"] = {**SEMANTIC_DEFAULTS, "enabled": True, "backend": scorer}
+                if scorer != "fuzzy":  # fuzzy is the absent block, exactly as route() runs it by default
+                    routing["engine"] = {"name": scorer, **ENGINE_DEFAULTS, **_engine_options(configured, scorer)}
                 result = plan_route(cat["entries"], case["task"], None, routing, None)
                 chosen = result["chosen"]
                 fell_back = result.get("reason")
                 pick = fixture.qualified(chosen) if chosen else "-"
-                if fell_back:  # a lexical pick under a semantic column is never a pass
+                if fell_back:  # a fuzzy pick under another engine's column is never a pass
                     status = "fallback"
                 elif chosen is None:  # no candidates is a miss; abstain keeps candidates
                     status = "abstain" if result["candidates"] else "FAIL"
                 else:
                     status = "pass" if pick == case["expected"] else "FAIL"
                 passed[scorer] += status == "pass"
-                if status != "pass" and scorer == "model2vec" and cat_name == "shovels":  # laya is report-only
+                if status != "pass" and scorer == "model2vec" and cat_name == "shovels":  # the others are report-only
                     gate_missed = True
                 cells.append((pick, status, fell_back))
             rows.append((case, cells))
-
         tw = max(len(c["task"]) for c in cat["cases"])
         ew = max(len(c["expected"]) for c in cat["cases"])
         print(f"== {cat_name} ==")

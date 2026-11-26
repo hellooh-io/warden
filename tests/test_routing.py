@@ -151,32 +151,38 @@ class RoutingConfigTests(unittest.TestCase):
             self.assertEqual(after["priority_order"], ["gh.create_issue"])
 
 
-class SemanticConfigTests(unittest.TestCase):
+class EngineConfigTests(unittest.TestCase):
     def test_absent_block_stays_absent(self):
-        self.assertNotIn("semantic", _validate_routing({}))
+        self.assertNotIn("engine", _validate_routing({}))
 
     def test_defaults_fill(self):
-        got = _validate_routing({"semantic": {"enabled": True}})["semantic"]
-        self.assertEqual(got, {"enabled": True, "backend": "model2vec", "tie_window": 0.05, "top_k": 5})
+        got = _validate_routing({"engine": {"name": "model2vec"}})["engine"]
+        self.assertEqual(got, {"name": "model2vec", "tie_window": 0.05, "top_k": 5})
 
     def test_full_block_roundtrips(self):
-        block = {"enabled": True, "backend": "laya", "model": "m", "revision": "r",
-                 "tie_window": 0, "top_k": 20}
-        self.assertEqual(_validate_routing({"semantic": block})["semantic"], block)
+        block = {"name": "laya", "model": "m", "revision": "r", "tie_window": 0, "top_k": 20}
+        self.assertEqual(_validate_routing({"engine": block})["engine"], block)
 
     def test_invalid_blocks_raise(self):
-        for bad in ("on", {"enabled": "yes"}, {"backend": "bert"}, {"model": 3, "revision": "r"}, {"model": "m", "revision": None},
-                    {"model": "m"}, {"revision": "r"},
-                    {"tie_window": 1.5}, {"tie_window": -0.1}, {"tie_window": True},
-                    {"top_k": 0}, {"top_k": 21}, {"top_k": 2.0}, {"top_k": True}, {"floor": 0.1}):
+        m2v = {"name": "model2vec"}
+        for bad in ("on", {}, {"name": "bert"}, {"name": 3},
+                    {**m2v, "model": 3, "revision": "r"}, {**m2v, "model": "m", "revision": None},
+                    {**m2v, "model": "m"}, {**m2v, "revision": "r"},
+                    {**m2v, "tie_window": 1.5}, {**m2v, "tie_window": -0.1}, {**m2v, "tie_window": True},
+                    {**m2v, "top_k": 0}, {**m2v, "top_k": 21}, {**m2v, "top_k": 2.0}, {**m2v, "top_k": True},
+                    {**m2v, "floor": 0.1}, {"name": "fuzzy", "model": "m"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                _validate_routing({"semantic": bad})
+                _validate_routing({"engine": bad})
+
+    def test_unimportable_custom_engine_is_kept_for_route_to_report(self):
+        block = {"name": "no_such_module_xyz:Engine", "anything": 1}
+        self.assertEqual(_validate_routing({"engine": block})["engine"], {**block, "tie_window": 0.05, "top_k": 5})
 
     def test_save_load_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             reg = _reg(tmp)
-            save_routing(reg, {"semantic": {"enabled": True, "top_k": 3}})
-            self.assertEqual(load_routing(load_registry(reg.path))["semantic"]["top_k"], 3)
+            save_routing(reg, {"engine": {"name": "model2vec", "top_k": 3}})
+            self.assertEqual(load_routing(load_registry(reg.path))["engine"]["top_k"], 3)
 
 
 class PlanRouteTests(unittest.TestCase):

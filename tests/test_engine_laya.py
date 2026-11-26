@@ -1,4 +1,4 @@
-"""The laya backend (vega engine) with a fake agent shaped like laya 0.5.4's VegaAgent.predict,
+"""The laya engine (vega) with a fake agent shaped like laya 0.5.4's VegaAgent.predict,
 plus real runs.
 
 The real tests run only when laya is installed and the pinned vega-U and Qwen3.5-0.8B
@@ -15,10 +15,11 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
-from warden import semantic
+from tests.fixtures.fake_engine import patch_engines
+from warden.engines import laya, model2vec
 from warden.routing import _validate_routing, plan_route
 
-HAVE_LAYA = semantic.laya_available()[0]
+HAVE_LAYA = laya.laya_available()[0]
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 
@@ -57,21 +58,21 @@ def _entries(n, desc="tool for digging holes in garden soil. More detail here.")
 
 
 def _no_m2v():
-    return mock.patch.object(semantic, "available", return_value=(False, "no"))
+    return mock.patch.object(model2vec, "available", return_value=(False, "no"))
 
 
 def _route(agent, entries, routing=None, context=None):
-    routing = _validate_routing({**(routing or {}), "semantic": {"enabled": True, "backend": "laya"}})
-    rank = lambda task, entries, **kw: semantic.laya_rank(task, entries, agent=agent)
-    with _no_m2v(), mock.patch.dict(semantic.BACKENDS, {"laya": (rank, lambda **kw: (True, "ok"))}):
+    routing = _validate_routing({**(routing or {}), "engine": {"name": "laya"}})
+    rank = lambda task, entries, **kw: laya.laya_rank(task, entries, agent=agent)
+    with _no_m2v(), patch_engines({"laya": (rank, lambda **kw: (True, "ok"))}):
         return plan_route(entries, "digging holes", context, routing, None)
 
 
-class LayaBackendTests(unittest.TestCase):
+class LayaEngineTests(unittest.TestCase):
     def test_auto_route_picks_choice_in_probability_order(self):
         agent = FakeAgent({"s0/t0": 0.1, "s1/t1": 0.8, "s2/t2": 0.1})
         with _no_m2v():
-            got = semantic.laya_rank("digging holes", _entries(3), agent=agent)
+            got = laya.laya_rank("digging holes", _entries(3), agent=agent)
         self.assertEqual([qualified(e) for _, e in got], ["s1/t1", "s0/t0", "s2/t2"])
         self.assertIsNone(got.abstain)
         self.assertTrue(got.decided)
@@ -124,7 +125,7 @@ class LayaBackendTests(unittest.TestCase):
         self.assertEqual(qualified(_route(agent, _entries(3))["chosen"]), "s0/t0")
         review = FakeAgent({"s0/t0": 0.4, "s1/t1": 0.3, "s2/t2": 0.3}, unbound=True)
         with _no_m2v():
-            got = semantic.laya_rank("digging holes", _entries(3), agent=review)
+            got = laya.laya_rank("digging holes", _entries(3), agent=review)
         self.assertIn("unbound (reported, not routed on)", got.abstain)
 
     def test_candidates_come_only_from_the_union(self):
@@ -133,11 +134,11 @@ class LayaBackendTests(unittest.TestCase):
         emb = [{"type": "tool", "server": "emb", "name": f"e{i}", "description": f"thing e{i}"} for i in range(6)]
         dense = [(1.0 - i / 10, e) for i, e in enumerate(emb)] + [(0.0, e) for e in lex]
         agent = FakeAgent()
-        with mock.patch.object(semantic, "available", return_value=(True, "ok")), \
-                mock.patch.object(semantic, "rank", return_value=dense):
-            got = semantic.laya_rank("shovel", lex + emb, agent=agent)
+        with mock.patch.object(model2vec, "available", return_value=(True, "ok")), \
+                mock.patch.object(model2vec, "rank", return_value=dense):
+            got = laya.laya_rank("shovel", lex + emb, agent=agent)
         names = [qualified(e) for _, e in got]
-        self.assertEqual(len(names), semantic.LAYA_CAP)
+        self.assertEqual(len(names), laya.LAYA_CAP)
         self.assertEqual(len(set(names)), len(names))
         self.assertTrue(set(names) <= {f"lex/l{i}" for i in range(5)} | {f"emb/e{i}" for i in range(5)})
         self.assertEqual(set(agent.calls[0][1]["tool"]["criteria"]), set(names))
@@ -147,52 +148,52 @@ class LayaBackendTests(unittest.TestCase):
             for f in ("vega_config.json", "engine.safetensors"):  # port, stats, config missing
                 pathlib.Path(tmp, f).write_text("{}")
             fake_laya = mock.Mock()
-            with mock.patch.object(semantic, "_snapshot", return_value=tmp), \
+            with mock.patch.object(laya, "_snapshot", return_value=tmp), \
                     mock.patch.dict(sys.modules, {"laya": fake_laya}), \
-                    mock.patch.dict(semantic._laya_slot, {"key": None, "agent": None}):
-                ok, why = semantic.laya_available("m", "r" * 8)
+                    mock.patch.dict(laya._laya_slot, {"key": None, "agent": None}):
+                ok, why = laya.laya_available("m", "r" * 8)
                 self.assertFalse(ok)
                 self.assertIn("FileNotFoundError", why)
                 with self.assertRaisesRegex(FileNotFoundError, "port.safetensors"):
-                    semantic._laya_agent("m", "r")
+                    laya._laya_agent("m", "r")
             fake_laya.Agent.assert_not_called()
 
     def test_partial_reader_snapshot_refused(self):
         with tempfile.TemporaryDirectory() as eng, tempfile.TemporaryDirectory() as rdr:
-            for f in semantic._LAYA_FILES:
+            for f in laya._LAYA_FILES:
                 pathlib.Path(eng, f).write_text("{}")
             pathlib.Path(rdr, "config.json").write_text("{}")  # weights and tokenizer missing
-            snap = lambda model, *a, **kw: rdr if model == semantic.READER_MODEL else eng
-            with mock.patch.object(semantic, "_snapshot", side_effect=snap), \
+            snap = lambda model, *a, **kw: rdr if model == laya.READER_MODEL else eng
+            with mock.patch.object(laya, "_snapshot", side_effect=snap), \
                     self.assertRaisesRegex(FileNotFoundError, "Qwen3.5-0.8B snapshot, missing: model.safetensors"):
-                semantic._laya_paths("m", "r")
+                laya._laya_paths("m", "r")
 
     def test_reader_link_names_the_reader_and_points_at_the_pin(self):
         with tempfile.TemporaryDirectory() as hub:
-            reader = pathlib.Path(hub, "models--Qwen--Qwen3.5-0.8B", "snapshots", semantic.READER_REVISION)
+            reader = pathlib.Path(hub, "models--Qwen--Qwen3.5-0.8B", "snapshots", laya.READER_REVISION)
             reader.mkdir(parents=True)
             other = pathlib.Path(hub, "elsewhere")
             other.mkdir()
-            link = semantic._reader_link(str(reader))
-            self.assertEqual(os.path.basename(link), semantic.READER_NAME)  # vegaml's reader_dir check
+            link = laya._reader_link(str(reader))
+            self.assertEqual(os.path.basename(link), laya.READER_NAME)  # vegaml's reader_dir check
             self.assertEqual(os.path.realpath(link), os.path.realpath(reader))
             os.remove(link)
             os.symlink(other, link)  # a stale link is replaced
-            self.assertEqual(os.path.realpath(semantic._reader_link(str(reader))), os.path.realpath(reader))
+            self.assertEqual(os.path.realpath(laya._reader_link(str(reader))), os.path.realpath(reader))
 
     def test_no_candidates_skips_the_model(self):
         agent = FakeAgent()
         with _no_m2v():
-            got = semantic.laya_rank("zzzz", _entries(3), agent=agent)
+            got = laya.laya_rank("zzzz", _entries(3), agent=agent)
         self.assertEqual((list(got), agent.calls), ([], []))
 
     def test_first_sentence(self):
-        self.assertEqual(semantic._first_sentence("Dig holes. Then more."), "Dig holes.")
-        self.assertEqual(semantic._first_sentence(None), "")
+        self.assertEqual(laya._first_sentence("Dig holes. Then more."), "Dig holes.")
+        self.assertEqual(laya._first_sentence(None), "")
 
     def test_unavailable_when_laya_missing(self):
         with mock.patch.dict(sys.modules, {"laya": None}):
-            ok, why = semantic.laya_available()
+            ok, why = laya.laya_available()
         self.assertFalse(ok)
         self.assertIn("warden[laya]", why)
 
@@ -201,13 +202,13 @@ class LayaBackendTests(unittest.TestCase):
 class RealLayaTests(unittest.TestCase):
     def test_route_uses_vega_and_returns_its_fields(self):
         cat = CATALOGS["web_search"]
-        routing = _validate_routing({**cat["routing"], "semantic": {"enabled": True, "backend": "laya"}})
+        routing = _validate_routing({**cat["routing"], "engine": {"name": "laya"}})
         task = cat["cases"][0]["task"]
         got = plan_route(cat["entries"], task, None, routing, None)
         self.assertTrue(got["candidates"])
         self.assertTrue(all("(laya)" in c["reasons"][0] for c in got["candidates"]))
-        agent = semantic._laya_agent(semantic.LAYA_MODEL, semantic.LAYA_REVISION)
-        answer = agent.predict(*semantic.laya_prompt(task, semantic.laya_candidates(task, cat["entries"])))
+        agent = laya._laya_agent(laya.LAYA_MODEL, laya.LAYA_REVISION)
+        answer = agent.predict(*laya.laya_prompt(task, laya.laya_candidates(task, cat["entries"])))
         answer = answer["answers"]["tool"]
         self.assertIn(answer["route"], ("auto", "review"))
         self.assertTrue({"choice", "probabilities", "prediction_set", "abstain", "unbound"} <= set(answer))
@@ -216,7 +217,7 @@ class RealLayaTests(unittest.TestCase):
         # On CPU vegaml print()s a torch-threads note at load; it must not reach the stdio transport.
         code = ("import torch, vegaml._api\n"
                 "vegaml._api.resolve_device = lambda device=None: torch.device('cpu')\n"
-                "from warden import semantic\n"
+                "from warden.engines import laya as semantic\n"
                 "from tests.fixtures.route_eval import CATALOGS\n"
                 "cat = CATALOGS['shovels']\n"
                 "got = semantic.laya_rank(cat['cases'][0]['task'], cat['entries'])\n"

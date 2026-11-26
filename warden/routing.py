@@ -9,7 +9,7 @@ import pathlib
 import sys
 from fnmatch import fnmatch
 
-from . import semantic
+from . import engines
 from .registry import save_registry
 from .search import score
 
@@ -20,8 +20,8 @@ CONTEXT_BOOST = 2
 
 DEFAULT_ROUTING = {"mode": "auto", "priority_order": [], "exclude": [], "rules": []}
 
-# model/revision stay unset unless given, so each backend uses its own pinned default.
-SEMANTIC_DEFAULTS = {"enabled": False, "backend": "model2vec", "tie_window": 0.05, "top_k": 5}
+# routing.engine keys routing owns; every other key (beside name) is the engine's own option.
+ENGINE_DEFAULTS = {"tie_window": 0.05, "top_k": 5}
 
 _warned = set()  # fallback reasons already reported on stderr this process
 
@@ -102,9 +102,9 @@ def _validate_routing(routing) -> dict:
         "exclude": list(routing.get("exclude", [])),
         "rules": norm_rules,
     }
-    if "semantic" in routing:  # absent stays absent, so the block is unchanged from before
-        out["semantic"] = _validate_semantic(routing["semantic"])
-    if "descriptions" in routing:  # absent stays absent, like semantic
+    if "engine" in routing:  # absent stays absent (fuzzy), so the block is unchanged from before
+        out["engine"] = _validate_engine(routing["engine"])
+    if "descriptions" in routing:  # absent stays absent, like engine
         descs = routing["descriptions"]
         if not isinstance(descs, dict) or not all(isinstance(v, str) and v.strip() for v in descs.values()):
             raise ValueError("routing.descriptions must be an object of non-empty strings")
@@ -117,28 +117,28 @@ def _is_num(value) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
-def _validate_semantic(block) -> dict:
+def _validate_engine(block) -> dict:
     if not isinstance(block, dict):
-        raise ValueError("routing.semantic must be an object")
-    unknown = sorted(set(block) - set(SEMANTIC_DEFAULTS) - {"model", "revision"})
-    if unknown:
-        raise ValueError(f"routing.semantic has unknown key(s): {', '.join(unknown)}")
-    out = {**SEMANTIC_DEFAULTS, **block}
-    if not isinstance(out["enabled"], bool):
-        raise ValueError("routing.semantic.enabled must be a boolean")
-    if out["backend"] not in semantic.BACKEND_NAMES:
-        names = " or ".join(repr(n) for n in semantic.BACKEND_NAMES)
-        raise ValueError(f"routing.semantic.backend must be {names}, got {out['backend']!r}")
-    if ("model" in out) != ("revision" in out):
-        raise ValueError("routing.semantic.model and routing.semantic.revision must be set together")
-    for key in ("model", "revision"):
-        if key in out and not isinstance(out[key], str):
-            raise ValueError(f"routing.semantic.{key} must be a string")
+        raise ValueError("routing.engine must be an object")
+    name = block.get("name")
+    if not isinstance(name, str) or not engines.is_known(name):
+        raise ValueError(f"routing.engine.name must be {', '.join(engines.BUILTINS)} or module:attr, got {name!r}")
+    out = {"name": name, **ENGINE_DEFAULTS, **{k: block[k] for k in ENGINE_DEFAULTS if k in block}}
     if not _is_num(out["tie_window"]) or not 0 <= out["tie_window"] <= 1:
-        raise ValueError("routing.semantic.tie_window must be a number in [0, 1]")
+        raise ValueError("routing.engine.tie_window must be a number in [0, 1]")
     if not isinstance(out["top_k"], int) or isinstance(out["top_k"], bool) or not 1 <= out["top_k"] <= 20:
-        raise ValueError("routing.semantic.top_k must be an integer from 1 to 20")
-    return out
+        raise ValueError("routing.engine.top_k must be an integer from 1 to 20")
+    options = {k: v for k, v in block.items() if k not in out}
+    try:
+        engine = engines.get_engine(name)
+    except Exception:
+        engine = None  # a module:attr that will not import: route() falls back and says why
+    if engine is not None:
+        try:
+            options = engine.validate(dict(options))
+        except Exception as exc:
+            raise ValueError(f"routing.engine ({name}): {exc}") from None
+    return {**out, **options}
 
 
 def _validate_rule(rule, idx) -> dict:
@@ -239,7 +239,7 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     executes anything.
     """
     descriptions = routing.get("descriptions")
-    if descriptions:  # applies to both the lexical and the semantic stage
+    if descriptions:  # applies to every engine
         catalog = [_with_description(e, descriptions) for e in catalog]
     priority_order = list(routing.get("priority_order", []))
     global_exclude = set(routing.get("exclude", []))
@@ -257,13 +257,14 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     resolved_mode = mode if mode is not None else routing.get("mode", "auto")
 
     fallback = msg = None
-    if routing.get("semantic") is not None:
-        result, fallback, warn_key = _semantic_route(
-            catalog, task, routing["semantic"], excluded, prefer_names, priority_order, resolved_mode)
+    block = routing.get("engine")
+    if block is not None and block.get("name") != "fuzzy":  # fuzzy is the lexical path below
+        result, fallback, warn_key = _engine_route(
+            catalog, task, block, excluded, prefer_names, priority_order, resolved_mode)
         if result is not None:
             return result
         if fallback:
-            msg = f"semantic unavailable: {fallback}; lexical fallback"
+            msg = f"engine {block.get('name')} unavailable: {fallback}; fuzzy fallback"
         if fallback and warn_key not in _warned:
             _warned.add(warn_key)
             try:
@@ -326,39 +327,36 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
         "chosen": chosen,
         "candidates": result_candidates,
     }
-    if msg:  # only when semantic was enabled and fell back; also covers zero candidates
+    if msg:  # only when an engine was configured and fell back; also covers zero candidates
         out["reason"] = msg
     return out
 
 
-def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, mode):
-    """``(result, None, None)`` from the semantic backend, or ``(None, why, warn_key)``
-    to fall back to lexical. Never raises: any failure in the semantic stage is a
-    ``why``; ``warn_key`` drops exception text so the warn-once set stays bounded."""
-    if not sem["enabled"]:
-        return None, None, None  # disabled behaves exactly like an absent block
+def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, mode):
+    """``(result, None, None)`` from the configured engine, or ``(None, why, warn_key)``
+    to fall back to fuzzy. Never raises: any failure in the engine is a ``why``;
+    ``warn_key`` drops exception text so the warn-once set stays bounded."""
+    name = block.get("name")
     try:
-        backend = sem["backend"]
-        if backend not in semantic.BACKENDS:
-            why = f"backend {backend!r} is not available in this build"
-            return None, why, why
-        rank, available = semantic.BACKENDS[backend]
-        kwargs = {k: sem[k] for k in ("model", "revision") if k in sem}
-        ok, why = available(**kwargs)
+        engine = engines.get_engine(name)
+        options = {k: v for k, v in block.items() if k != "name" and k not in ENGINE_DEFAULTS}
+        ok, why = engine.available(options)
         if not ok:
-            return None, why, why
+            return None, why, (name, why)
 
-        ranked = rank(task, [e for e in catalog if not _matches(excluded, e)], **kwargs)
+        ranked = engine.rank(task, [e for e in catalog if not _matches(excluded, e)], options)
         abstain = getattr(ranked, "abstain", None)
-        decided = getattr(ranked, "decided", False)  # the backend's order is its decision (laya)
+        decided = getattr(ranked, "decided", False)  # the engine's order is its decision (laya)
         if not all(math.isfinite(raw) for raw, _ in ranked):
-            raise ValueError("backend returned a non-finite score")
-        top = (list(ranked) if decided else sorted(ranked, key=lambda p: p[0], reverse=True))[: sem["top_k"]]
+            raise ValueError("engine returned a non-finite score")
+        top_k = block.get("top_k", ENGINE_DEFAULTS["top_k"])
+        top = (list(ranked) if decided else sorted(ranked, key=lambda p: p[0], reverse=True))[:top_k]
+        label = getattr(engine, "name", name)
 
         candidates = []
         for raw, entry in top:
             cand = {"type": entry.get("type"), "name": entry.get("name", ""), "score": round(raw, 4),
-                    "reasons": [f"semantic {raw:.2f} ({backend})"]}
+                    "reasons": [f"semantic {raw:.2f} ({label})"]}
             if entry.get("server") is not None:
                 cand["server"] = entry.get("server")
             if abstain:
@@ -366,11 +364,11 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
             candidates.append(cand)
 
         # Tie-break on raw scores: config preference decides only near-ties and never
-        # adds to a score, so a clear semantic winner always stands. A context-matched
+        # adds to a score, so a clear engine winner always stands. A context-matched
         # rule prefer wins anywhere in the window; priority_order applies only when the
         # raw top is itself listed, and then the earliest listed entry in the window wins.
         winner = 0
-        tw = sem["tie_window"]
+        tw = block.get("tie_window", ENGINE_DEFAULTS["tie_window"])
         window = [i for i, (raw, _) in enumerate(top) if round(top[0][0] - raw, 9) <= tw]
 
         def _pindex(i):
@@ -381,7 +379,7 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
         listed = [i for i in window if _priority_index(top[i][1], priority_order) is not None]
         why = None
         if decided:
-            pass  # the backend's own calibrated decision (laya route/choice) stands: no window
+            pass  # the engine's own decision (laya route/choice) stands: no window
         elif preferred:
             winner, why = min(preferred, key=lambda i: (_pindex(i), i)), "rule prefer"
         elif listed and listed[0] == 0:
@@ -392,7 +390,7 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
 
         single_option = len(candidates) == 1
         # Abstain with one candidate gives single_option true and chosen None.
-        if abstain:  # only a backend's own flag (laya); model2vec never abstains
+        if abstain:  # only an engine's own flag (laya); model2vec never abstains
             chosen = None
         elif single_option:
             chosen = candidates[0]
@@ -402,8 +400,8 @@ def _semantic_route(catalog, task, sem, excluded, prefer_names, priority_order, 
             chosen = candidates[winner] if candidates else None
         return {"mode": mode, "single_option": single_option, "chosen": chosen,
                 "candidates": candidates}, None, None
-    except Exception as exc:  # the semantic stage must never break route()
-        return None, f"{type(exc).__name__}: {exc}", type(exc).__name__
+    except Exception as exc:  # an engine must never break route()
+        return None, f"{type(exc).__name__}: {exc}", (name, type(exc).__name__)
 
 
 # --------------------------------------------------------------------------- #

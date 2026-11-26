@@ -166,22 +166,28 @@ class ServerToolTests(unittest.TestCase):
         asyncio.run(server.admin("set_routing", {"descriptions": {}}))
         self.assertNotIn("descriptions", asyncio.run(server.admin("get_routing")))
 
-        asyncio.run(server.admin("set_routing", {"semantic": {"enabled": True}}))
+        asyncio.run(server.admin("set_routing", {"engine": {"name": "model2vec"}}))
         got3 = asyncio.run(server.admin("get_routing"))
-        self.assertEqual(got3["semantic"]["top_k"], 5)
+        self.assertEqual(got3["engine"]["top_k"], 5)
         self.assertEqual(got3["mode"], "ask")  # a partial update keeps the other keys
 
-        asyncio.run(server.admin("set_routing", {"semantic": {"model": "m", "revision": "r", "tie_window": 0.1}}))
-        asyncio.run(server.admin("set_routing", {"semantic": {"enabled": False}}))
-        got4 = asyncio.run(server.admin("get_routing"))["semantic"]
-        self.assertEqual((got4["enabled"], got4["model"], got4["revision"], got4["tie_window"]),
-                         (False, "m", "r", 0.1))
+        # No name, or the same name: merge onto the stored block.
+        asyncio.run(server.admin("set_routing", {"engine": {"model": "m", "revision": "r", "tie_window": 0.1}}))
+        asyncio.run(server.admin("set_routing", {"engine": {"name": "model2vec", "top_k": 3}}))
+        got4 = asyncio.run(server.admin("get_routing"))["engine"]
+        self.assertEqual((got4["model"], got4["revision"], got4["tie_window"], got4["top_k"]), ("m", "r", 0.1, 3))
 
-        asyncio.run(server.admin("set_routing", {"semantic": {"model": None, "revision": None}}))
-        got5 = asyncio.run(server.admin("get_routing"))["semantic"]
+        asyncio.run(server.admin("set_routing", {"engine": {"model": None, "revision": None}}))
+        got5 = asyncio.run(server.admin("get_routing"))["engine"]
         self.assertNotIn("model", got5)
         self.assertNotIn("revision", got5)
         self.assertEqual(got5["tie_window"], 0.1)
+
+        # Another name replaces the block, so the old engine's options never reach the new one.
+        asyncio.run(server.admin("set_routing", {"engine": {"model": "m", "revision": "r"}}))
+        got6 = asyncio.run(server.admin("set_routing", {"engine": {"name": "fuzzy"}}))["engine"]
+        self.assertEqual(got6, {"name": "fuzzy", "tie_window": 0.05, "top_k": 5})
+        self.assertNotIn("engine", asyncio.run(server.admin("set_routing", {"engine": None})))
 
     # -- admin: set_auto_start (persists, restart-gated, no live rebuild) --- #
     def test_admin_set_auto_start_persists_and_notes_restart(self):

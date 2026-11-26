@@ -1,4 +1,4 @@
-"""warden.semantic: the model2vec backend, tested with a fake embedder (no extras needed).
+"""warden.engines.model2vec: the model2vec engine, tested with a fake embedder (no extras needed).
 
 The real-model test runs only when model2vec is installed and the pinned
 snapshot is already in the local Hugging Face cache (read-only, no network).
@@ -15,7 +15,8 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from tests.test_use_case_best_tool import CASES, SHOVELS
-from warden import semantic
+from warden import engines
+from warden.engines import model2vec
 
 try:
     import huggingface_hub.constants
@@ -24,7 +25,7 @@ try:
 except ImportError:
     HAVE_HF = False
 
-HAVE_M2V = semantic.available()[0]
+HAVE_M2V = model2vec.available()[0]
 
 VOCAB = ["garden", "dig", "trench", "excavator", "seedlings"]
 
@@ -46,63 +47,63 @@ def _entries():
 
 class SemanticTests(unittest.TestCase):
     def setUp(self):
-        semantic._cache_slot.update(key=None, embed=None, vectors=None, norms=None)
-        semantic._model_slot.update(key=None, embed=None)
+        model2vec._cache_slot.update(key=None, embed=None, vectors=None, norms=None)
+        model2vec._model_slot.update(key=None, embed=None)
 
     def test_import_pulls_in_no_optional_deps(self):
-        out = subprocess.run(
-            [sys.executable, "-c",
-             "import sys, warden.semantic; print('numpy' in sys.modules, 'model2vec' in sys.modules)"],
-            cwd=ROOT, capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        self.assertEqual(out, "False False")
+        code = ("import sys, warden.routing, warden.cli\n"
+                "for name in warden.engines.BUILTINS: warden.engines.get_engine(name)\n"
+                "print([m for m in ('numpy', 'model2vec', 'torch', 'laya') if m in sys.modules])")
+        out = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
+                             check=True).stdout.strip()
+        self.assertEqual(out, "[]")
 
     def test_rank_returns_cosine_order(self):
-        res = semantic.rank("dig garden seedlings", _entries(), embed=FakeEmbedder())
+        res = model2vec.rank("dig garden seedlings", _entries(), embed=FakeEmbedder())
         self.assertEqual([e["name"] for _, e in res], ["hand_trowel", "spade", "backhoe"])
         scores = [s for s, _ in res]
         self.assertEqual(scores, sorted(scores, reverse=True))
         self.assertTrue(all(isinstance(s, float) for s in scores))
 
     def test_zero_vector_scores_zero(self):
-        res = semantic.rank("nothing in the vocabulary", _entries(), embed=FakeEmbedder())
+        res = model2vec.rank("nothing in the vocabulary", _entries(), embed=FakeEmbedder())
         self.assertEqual([s for s, _ in res], [0.0, 0.0, 0.0])
         self.assertEqual([e["name"] for _, e in res], [e["name"] for e in SHOVELS])  # ties keep catalog order
 
     def test_cache_reused_then_invalidated_on_description_change(self):
         fake = FakeEmbedder()
         entries = _entries()
-        semantic.rank("dig", entries, embed=fake)
-        semantic.rank("garden", entries, embed=fake)
+        model2vec.rank("dig", entries, embed=fake)
+        model2vec.rank("garden", entries, embed=fake)
         self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 1)
         entries[2]["description"] = "Excavator for trench work."
-        res = semantic.rank("excavator trench", entries, embed=fake)
+        res = model2vec.rank("excavator trench", entries, embed=fake)
         self.assertEqual(len([b for b in fake.batches if len(b) > 1]), 2)
         self.assertEqual(res[0][1]["name"], "backhoe")
 
     def test_cached_norms_follow_a_catalog_switch(self):
         fake = FakeEmbedder()
-        semantic.rank("dig", _entries(), embed=fake)
+        model2vec.rank("dig", _entries(), embed=fake)
         other = [{"type": "tool", "name": "x", "description": "garden garden dig"},
                  {"type": "tool", "name": "y", "description": "trench"}]
-        res = semantic.rank("garden dig", other, embed=fake)
+        res = model2vec.rank("garden dig", other, embed=fake)
         q = fake(["garden dig"])[0]
-        want = sorted((semantic.cosine(q, v) for v in fake([semantic._blob(e) for e in other])), reverse=True)
+        want = sorted((model2vec.cosine(q, v) for v in fake([model2vec._blob(e) for e in other])), reverse=True)
         self.assertEqual([s for s, _ in res], want)
-        self.assertEqual(len(semantic._cache_slot["norms"]), 2)
+        self.assertEqual(len(model2vec._cache_slot["norms"]), 2)
 
     def test_new_embedder_never_reuses_cached_vectors(self):
         entries = _entries()
         first = FakeEmbedder()
-        semantic.rank("dig", entries, embed=first)
+        model2vec.rank("dig", entries, embed=first)
         del first  # its id() may now be handed to the next embedder
         second = FakeEmbedder()
-        semantic.rank("dig", entries, embed=second)
+        model2vec.rank("dig", entries, embed=second)
         self.assertEqual(len([b for b in second.batches if len(b) > 1]), 1)
 
     def test_available_reports_missing_model2vec(self):
         with mock.patch.dict(sys.modules, {"model2vec": None}):
-            ok, why = semantic.available()
+            ok, why = model2vec.available()
         self.assertFalse(ok)
         self.assertIn("model2vec not installed", why)
 
@@ -110,20 +111,20 @@ class SemanticTests(unittest.TestCase):
     def test_available_reports_missing_weights(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp):
-            ok, why = semantic.available()
+            ok, why = model2vec.available()
         self.assertFalse(ok)
         self.assertIn("not downloaded", why)
-        self.assertIn("warden semantic download", why)
+        self.assertIn("warden engine download model2vec", why)
 
     @unittest.skipUnless(HAVE_HF and importlib.util.find_spec("model2vec"), "requires model2vec")
     def test_available_reports_incomplete_snapshot(self):
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp):
-            snap = pathlib.Path(tmp, "models--minishlab--potion-base-32M", "snapshots", semantic.DEFAULT_REVISION)
+            snap = pathlib.Path(tmp, "models--minishlab--potion-base-32M", "snapshots", model2vec.DEFAULT_REVISION)
             snap.mkdir(parents=True)
             (snap / "config.json").write_text("{}")
             (snap / "tokenizer.json").write_text("{}")  # model.safetensors missing, no trees/ cache
-            ok, why = semantic.available()
+            ok, why = model2vec.available()
         self.assertFalse(ok)
         self.assertIn("incomplete", why)
 
@@ -134,19 +135,22 @@ class SemanticTests(unittest.TestCase):
             os.environ.pop("HF_HUB_DISABLE_PROGRESS_BARS", None)  # else a setdefault would pass unseen
             before = dict(os.environ)
             with mock.patch("huggingface_hub.snapshot_download", return_value="/fake") as dl:
-                semantic.download()
+                model2vec.download()
             bar = dl.call_args.kwargs["tqdm_class"](total=1)
             self.assertTrue(bar.disable)  # silenced per call instead
             bar.close()
             with tempfile.TemporaryDirectory() as tmp, \
                     mock.patch.object(huggingface_hub.constants, "HF_HUB_CACHE", tmp), \
-                    mock.patch.dict(semantic._model_slot, {"key": None, "embed": None}):
-                semantic.available()
-            semantic.rank("dig", _entries(), embed=FakeEmbedder())
+                    mock.patch.dict(model2vec._model_slot, {"key": None, "embed": None}):
+                model2vec.available()
+            model2vec.rank("dig", _entries(), embed=FakeEmbedder())
             self.assertEqual(dict(os.environ), before)
 
-    def test_backends_registry(self):
-        self.assertEqual(semantic.BACKENDS["model2vec"], (semantic.rank, semantic.available))
+    def test_engine_registered(self):
+        engine = engines.get_engine("model2vec")
+        self.assertIsInstance(engine, model2vec.Model2Vec)
+        with mock.patch.object(model2vec, "rank", return_value=[(0.5, {})]):  # looked up per call
+            self.assertEqual(engine.rank("dig", [], {}), [(0.5, {})])
 
 
 @unittest.skipUnless(HAVE_M2V, "requires model2vec and the pinned potion-base-32M snapshot")
@@ -159,7 +163,7 @@ class RealModelTests(unittest.TestCase):
         with contextlib.redirect_stdout(buf):
             for task, expected in CASES:
                 with self.subTest(task=task):
-                    self.assertEqual(semantic.rank(task, SHOVELS)[0][1]["name"], expected)
+                    self.assertEqual(model2vec.rank(task, SHOVELS)[0][1]["name"], expected)
         self.assertEqual(buf.getvalue(), "")
 
 
