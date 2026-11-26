@@ -127,3 +127,37 @@ def _mark_workflows(items, workflows) -> None:
             child["workflow"] = owner["ref"] if owner else parent
             if owner:
                 owner["children"].append(child["ref"])
+
+
+def suggest(reg, cenv) -> list[dict[str, Any]]:
+    """Workflows the skills imply: each skill whose SKILL.md names other skills (`name`, plugin:name,
+    /name), with those as its steps, by ref. Native skills count. Ones the registry already has are left out."""
+    from .importer import _REFS
+    roots = {s["plugin_key"]: str(pathlib.Path(s["skills_root"]).resolve()) for s in cenv.discover_plugin_skills()
+             if cenv.enabled_plugins().get(s["plugin_key"], True)}
+    dirs = list(dict.fromkeys([*reg.skill_dirs, *roots.values(), str(cenv.skills_dir)]))
+    skills, seen_paths = [], set()
+    for s in load_skills([d for d in dirs if pathlib.Path(d).exists()]):
+        key = str(pathlib.Path(s["path"]).resolve())
+        if key not in seen_paths:
+            seen_paths.add(key)
+            skills.append(s)
+
+    def ref(s):
+        plugin = _plugin_of(str(pathlib.Path(s["path"]).resolve()), roots)
+        return f"{plugin.split('@')[0]}:{s['name']}" if plugin else s["name"]
+
+    have = reg.workflows if isinstance(reg.workflows, dict) else {}
+    out = []
+    for s in skills:
+        steps, seen = [], {s["path"]}
+        for pattern in _REFS:
+            for mention in pattern.findall(s.get("content", "")):
+                hits = matches_for(skills, mention)
+                if hits and hits[0]["path"] not in seen:
+                    seen.add(hits[0]["path"])
+                    steps.append(ref(hits[0]))
+        name = ref(s)
+        if steps and not set(steps) <= set(have.get(name, [])):
+            out.append({"workflow": name, "steps": steps, "description": s.get("description", "")})
+    return out

@@ -56,6 +56,7 @@ def build_parser():
     wfsub = wf.add_subparsers(dest="workflow_cmd")
     ws = wfsub.add_parser("set", help="set a workflow's child skills (replaces its list)")
     ws.add_argument("name"); ws.add_argument("children", nargs="+")
+    wfsub.add_parser("suggest", help="JSON: workflows the skills imply (a skill that names others), native skills too")
     wr = wfsub.add_parser("remove", help="remove a workflow; its children show again")
     wr.add_argument("name")
 
@@ -157,7 +158,7 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     if cmd == "list":
         print(json.dumps(_listing(reg), indent=2)); return 0
     if cmd == "workflow":
-        return _run_workflow(args, reg)
+        return _run_workflow(args, reg, cenv)
     if cmd == "status":
         from .status import status
         print(json.dumps(status(reg, cenv), indent=2)); return 0
@@ -260,13 +261,16 @@ def _run_cleanup(args, reg, cenv, now, ask=None) -> int:
     return 0
 
 
-def _run_workflow(args, reg) -> int:
+def _run_workflow(args, reg, cenv=None) -> int:
     from .catalog import load_skills
     from .visibility import validate_workflows
     sub = args.workflow_cmd
     if sub is None:
-        print("usage: warden workflow {set,remove}", file=sys.stderr); return 2
+        print("usage: warden workflow {set,suggest,remove}", file=sys.stderr); return 2
     current = reg.workflows if isinstance(reg.workflows, dict) else {}
+    if sub == "suggest":
+        from .status import suggest
+        print(json.dumps({"suggestions": suggest(reg, cenv or ClaudeEnv(None))}, indent=2)); return 0
     if sub == "set":
         try:
             reg.workflows = validate_workflows({**current, args.name: args.children}, load_skills(reg.skill_dirs))

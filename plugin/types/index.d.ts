@@ -26,6 +26,9 @@ export type WardenItem = {
   children?: string[]
 }
 
+/** A workflow `warden workflow suggest` found. `recommended`: its steps share its name, as a router's do. */
+export type WardenSuggestion = { workflow: string; steps: string[]; description?: string; recommended?: boolean }
+
 /** The whole listing, or `error` when the warden command could not run. */
 export type WardenStatus = { registry: string; items: WardenItem[]; error?: string }
 
@@ -41,10 +44,13 @@ export type Warden = {
    */
   move: (input: { kind: WardenItem['kind']; name: string; to: WardenPlace }) => Promise<WardenOutcome>
   /**
-   * Makes skill `ref` a step of workflow `workflow` (a skill's ref), or of none with null. A step is
-   * kept out of the / menu and out of warden's search and route; it still runs when the workflow loads it.
+   * Sets workflow `workflow`'s steps (skill refs; a workflow may be a step of another). No steps removes
+   * it. Steps leave the model's skill listing and the / menu, and warden's search and route; they still
+   * load by name when their workflow calls them.
    */
-  group: (input: { ref: string; workflow: string | null }) => Promise<WardenOutcome>
+  setSteps: (input: { workflow: string; steps: string[] }) => Promise<WardenOutcome>
+  /** Workflows the skills imply (a skill whose SKILL.md names others), with `recommended` on the routers. */
+  suggest: (input: { refresh?: boolean }) => Promise<WardenSuggestion[]>
   /** Loads a warden skill at every session start, or stops that. */
   autoStart: (input: { ref: string; on: boolean }) => Promise<WardenOutcome>
 }
@@ -61,6 +67,12 @@ declare module 'claude-code' {
       tab: string
       /** The item a change is running for, so its row shows it. */
       busy: string
+      /** The workflow whose steps the Skills tab is editing ('' for none). */
+      editing: string
+      /** Whether the Skills tab is waiting for the skill to make into a workflow. */
+      making: boolean
+      /** Whether the Settings tab has looked for workflows this session. */
+      looked: boolean
     }
   }
 }

@@ -63,6 +63,16 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(_by(items, "skill", "myskill")["children"], ["alpha:alpha"])
         self.assertEqual(_by(items, "skill", "alpha")["state"], "native")
 
+    def test_suggest_finds_a_skill_that_names_others(self):
+        sk = self.home / ".claude" / "skills" / "router"
+        sk.mkdir(parents=True)
+        (sk / "SKILL.md").write_text("---\nname: router\ndescription: routes\n---\nRun `alpha:alpha` or /myskill.")
+        out = io.StringIO()
+        with redirect_stdout(out):
+            run(["workflow", "suggest"], env={**self.env, "HOME": str(self.home)}, home=self.home)
+        found = {f["workflow"]: f["steps"] for f in json.loads(out.getvalue())["suggestions"]}
+        self.assertEqual(found.get("router"), ["alpha:alpha", "myskill"])
+
     def test_hide_refuses_an_unknown_skill(self):
         self.assertEqual(_run(["hide", "nope"], self.env, self.home)[0], 2)
 

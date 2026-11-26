@@ -164,6 +164,7 @@ subcommand is `serve`.
 | `warden migrate --plugins <key...> --skills-only [--apply]` | Registers the plugins' skills in warden and keeps the plugins enabled. This does not cut Claude Code's own context: it gives warden's `search` and workflow hiding over those skills, and the plugins' commands, agents and other entry points keep working. |
 | `warden status` | Prints JSON: every plugin, skill and MCP server, and where each one is exposed (`native`, `warden`, `hidden`, `off`), with the migration that moved it. The editor mod reads this. Refer to [The Claude Code mod](#the-claude-code-mod). |
 | `warden hide <name...>` / `warden unhide <name...>` | Keeps skills out of `search` and `route`, or shows them again. A hidden skill still loads by name with `use_skill`. A name is a bare skill name or `plugin:name`. |
+| `warden workflow suggest` | Prints JSON: the workflows your skills imply (a skill whose SKILL.md names other skills, native ones included), by `plugin:name`, leaving out ones already set. |
 | `warden workflow set <name> <child...>` / `warden workflow remove <name>` | Sets a workflow's child skills, or removes the workflow. The children are hidden from `search` and `route` and still load by name. Refer to [Workflows and hidden internals](#workflows-and-hidden-internals). |
 | `warden import [--home <dir>]` | An interactive wizard: it moves plugins and personal skills in (one migration run), suggests workflow groups, then offers cleanup. It writes nothing before you confirm. |
 | `warden cleanup [--apply] [--yes] [--keep N] [--home <dir>]` | Reports stale entries, duplicates, native leftovers and old backups (a dry run). `--apply` asks once per group; `--yes` does not ask. `--keep N` (default 5) keeps the N newest migrations restorable. |
@@ -634,14 +635,16 @@ native plugin's skill moves the whole plugin behind warden (and hides that one
 skill), and picking Native moves the whole plugin back. An MCP server picks Native or Warden.
 A warden skill also picks On demand or At session start (auto-start).
 
-A skill can also be made a step of a workflow: its row's workflow picker lists
-the other skills of the same plugin (`warden workflow set` underneath). A step
-is drawn under its workflow and kept out of the `/` typeahead (the mod's
-`command.describe` hook), and out of warden's `search` and `route`. It stays
-native if it was native: it still runs when its workflow loads it, when the
-model calls it, or when typed in full. Workflows may name native skills
-(`plugin:name`), and `warden status` reports each skill's `workflow` and each
-workflow's `children`.
+The Skills tab draws each workflow with its steps under it (nested workflows go
+deeper). **Make workflow** asks for the skill that runs the others, then shows
+**Add** and **Remove** on the other skills; **Edit** on a workflow does the same
+later (`warden workflow set` underneath). A step leaves the skill listing the
+model reads (the mod's `prompt.attachment` hook on `skill_listing`), which is
+what saves context, and the `/` typeahead (`command.describe`), and warden's
+`search` and `route`. It stays native if it was: it still loads by name when its
+workflow calls it. The **Settings** tab lists the workflows warden finds in your
+skills (`warden workflow suggest`: a skill whose SKILL.md names others), marks
+the routers (whose steps share their name) as recommended, and applies them.
 
 Native to Warden runs `warden migrate ... --apply` for that one item, Warden to
 Native runs `warden restore` on the migration that moved it, and Warden and
