@@ -127,11 +127,14 @@ def hidden_paths(skills: list[dict[str, Any]], workflows: dict[str, list[str]], 
     return {s.get("path") for s in found.values()}
 
 
-def visible(catalog: list[dict[str, Any]], workflows: dict[str, list[str]]) -> list[dict[str, Any]]:
-    """``catalog`` without the skills that are any workflow's child. Tool entries always pass."""
-    if not workflows:
+def visible(catalog: list[dict[str, Any]], workflows: dict[str, list[str]], hidden_names=()) -> list[dict[str, Any]]:
+    """``catalog`` without the skills that are any workflow's child or named in ``hidden_names``
+    (the registry's ``hidden`` list). Tool entries always pass."""
+    if not workflows and not hidden_names:
         return list(catalog)
-    hidden = hidden_paths(_skills(catalog), workflows)
+    skills = _skills(catalog)
+    hidden = hidden_paths(skills, workflows) if workflows else set()
+    hidden |= {s.get("path") for name in hidden_names for s in matches_for(skills, name)}
     return [e for e in catalog if e.get("type") != "skill" or e.get("path") not in hidden]
 
 

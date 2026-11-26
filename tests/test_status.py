@@ -1,0 +1,69 @@
+"""`warden status`, `hide` and `unhide`: the listing the editor mods read, and the per-skill hide list."""
+import io, json, pathlib, sys, tempfile, unittest
+from contextlib import redirect_stdout, redirect_stderr
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
+from tests.fixtures.fake_claude_home import build_fake_claude_home
+from warden.cli import run
+from warden import visibility as V
+
+
+def _run(args, env, home):
+    out = io.StringIO()
+    with redirect_stdout(out), redirect_stderr(io.StringIO()):
+        rc = run(args, env=env, home=home)
+    return rc, out.getvalue()
+
+
+def _by(items, kind, name):
+    return next(i for i in items if i["kind"] == kind and i["name"] == name)
+
+
+class StatusTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        root = pathlib.Path(self.tmp.name)
+        self.home = build_fake_claude_home(root / "home")
+        self.env = {"WARDEN_CONFIG": str(root / "cfg" / "config.json")}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def status(self):
+        rc, out = _run(["status"], self.env, self.home)
+        self.assertEqual(rc, 0)
+        return json.loads(out)["items"]
+
+    def test_native_then_warden_then_hidden_then_back(self):
+        items = self.status()
+        self.assertEqual(_by(items, "plugin", "alpha@example-market")["state"], "native")
+        self.assertEqual(_by(items, "skill", "alpha")["state"], "native")
+        self.assertEqual(_by(items, "skill", "myskill")["state"], "native")
+        self.assertEqual(_by(items, "mcp", "github")["state"], "native")
+
+        rc, _ = _run(["migrate", "--plugins", "alpha@example-market", "--apply"], self.env, self.home)
+        self.assertEqual(rc, 0)
+        plugin = _by(self.status(), "plugin", "alpha@example-market")
+        self.assertEqual(plugin["state"], "warden")
+        self.assertIsNotNone(plugin["migration"])
+        skill = _by(self.status(), "skill", "alpha")
+        self.assertEqual((skill["state"], skill["ref"]), ("warden", "alpha:alpha"))
+
+        self.assertEqual(_run(["hide", "alpha:alpha"], self.env, self.home)[0], 0)
+        self.assertEqual(_by(self.status(), "skill", "alpha")["state"], "hidden")
+        self.assertEqual(_run(["unhide", "alpha:alpha"], self.env, self.home)[0], 0)
+        self.assertEqual(_by(self.status(), "skill", "alpha")["state"], "warden")
+
+        self.assertEqual(_run(["restore", "--id", plugin["migration"]], self.env, self.home)[0], 0)
+        self.assertEqual(_by(self.status(), "plugin", "alpha@example-market")["state"], "native")
+
+    def test_hide_refuses_an_unknown_skill(self):
+        self.assertEqual(_run(["hide", "nope"], self.env, self.home)[0], 2)
+
+    def test_visible_drops_hidden_names(self):
+        cat = [{"type": "skill", "name": "a", "path": "/x/a/SKILL.md"},
+               {"type": "skill", "name": "b", "path": "/x/b/SKILL.md"}, {"type": "tool", "name": "t"}]
+        self.assertEqual([e["name"] for e in V.visible(cat, {}, ["a"])], ["b", "t"])
+
+
+if __name__ == "__main__":
+    unittest.main()

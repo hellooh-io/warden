@@ -162,6 +162,8 @@ subcommand is `serve`.
 | `warden list` | Prints the registry as JSON. It shows the MCP servers, the skill directories, the migration ids, the workflows and the hidden-skill count, the skills-only plugins, and the managed hooks for each plugin. |
 | `warden migrate [--all] [--mcp ...] [--plugins ...] [--skills ...] [--apply] [--home <dir>]` | Moves MCP servers and Skills out of Claude Code. This is a dry run. Add `--apply` to make the changes. Add `--home <dir>` to use a different Claude home for a test. A plugin moves fully only when warden carries everything it ships; refer to [Migration from Claude Code](#migration-from-claude-code). |
 | `warden migrate --plugins <key...> --skills-only [--apply]` | Registers the plugins' skills in warden and keeps the plugins enabled. This does not cut Claude Code's own context: it gives warden's `search` and workflow hiding over those skills, and the plugins' commands, agents and other entry points keep working. |
+| `warden status` | Prints JSON: every plugin, skill and MCP server, and where each one is exposed (`native`, `warden`, `hidden`, `off`), with the migration that moved it. The editor mod reads this. Refer to [The Claude Code mod](#the-claude-code-mod). |
+| `warden hide <name...>` / `warden unhide <name...>` | Keeps skills out of `search` and `route`, or shows them again. A hidden skill still loads by name with `use_skill`. A name is a bare skill name or `plugin:name`. |
 | `warden workflow set <name> <child...>` / `warden workflow remove <name>` | Sets a workflow's child skills, or removes the workflow. The children are hidden from `search` and `route` and still load by name. Refer to [Workflows and hidden internals](#workflows-and-hidden-internals). |
 | `warden import [--home <dir>]` | An interactive wizard: it moves plugins and personal skills in (one migration run), suggests workflow groups, then offers cleanup. It writes nothing before you confirm. |
 | `warden cleanup [--apply] [--yes] [--keep N] [--home <dir>]` | Reports stale entries, duplicates, native leftovers and old backups (a dry run). `--apply` asks once per group; `--yes` does not ask. `--keep N` (default 5) keeps the N newest migrations restorable. |
@@ -609,6 +611,56 @@ warden workflow remove ship         # notify shows again
 - A cycle is rejected when you set the block. If a hand edit leaves a bad
   block, warden warns and hides nothing, and `warden workflow remove` still
   works on it.
+
+A single skill can be hidden without a workflow: `warden hide <name>` adds it to
+the registry's `hidden` list, with the same effect (out of `search` and `route`,
+still loaded by `use_skill`). `warden unhide <name>` takes it off the list.
+
+## The Claude Code mod
+
+`plugin/` is a Claude Code mod (a plugin with a hooks module). It shows every
+plugin, skill and MCP server on the machine, and moves each one between three
+places:
+
+- **Native**: Claude Code loads it in every session.
+- **Warden**: behind warden, found with `search` and `route`.
+- **Hidden**: behind warden, out of `search` and `route`; `use_skill` still loads it.
+
+Native to Warden runs `warden migrate ... --apply` for that one item, Warden to
+Native runs `warden restore` on the migration that moved it, and Warden and
+Hidden switch with `warden hide` and `warden unhide`. A plugin's skills move
+with the plugin. A warden skill also has an Auto switch (`warden auto-start`).
+Plugin and MCP moves apply after `/reload-plugins` or a restart.
+
+Load it with `claude --plugin-dir plugin`, then run `/warden` to open the pane.
+Two options, set in `/config` under the plugin or under `pluginConfigs.warden`
+in your settings: `command`, how to run the CLI (default `warden`; for a source
+checkout, `python3 -m warden`), and `pythonPath`, the `PYTHONPATH` for that
+command (the checkout's path, for a source checkout).
+
+### The integration contract
+
+The mod adds a `$.warden` noun to every mod's `$`, typed in
+`plugin/types/index.d.ts`. A host mod (for example, a settings pane with tabs)
+shows warden as one of its tabs through it, without its own copy of the logic:
+
+| Method | Does |
+| --- | --- |
+| `$.warden.status({ refresh? })` | The `warden status` listing (cached until a change), or `{ error }` when the CLI did not run. |
+| `$.warden.move({ kind, name, to })` | Moves one item to `native`, `warden` or `hidden`; answers `{ ok, message }`. |
+| `$.warden.autoStart({ ref, on })` | Turns auto-start on or off for a warden skill. |
+
+A host follows four rules:
+
+1. List `warden` under `dependencies` in its `plugin.json` for the types, or
+   check for `$.warden` before drawing the tab, so the host still loads where
+   warden is not installed.
+2. Read `$.warden.status({})` while drawing the tab.
+3. Call `move` and `autoStart` from the host's own button handlers (a button
+   belongs to the plugin that draws it), show the `message`, then change one of
+   the host's own state values so the tab draws again.
+4. Draw the three places in the order Native, Warden, Hidden, and offer Hidden
+   only for a skill already behind warden, as the warden pane does.
 
 ## Always-on Skills (auto_start)
 

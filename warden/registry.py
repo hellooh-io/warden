@@ -19,6 +19,8 @@ class Registry:
     workflows: dict = field(default_factory=dict)
     # Plugins whose skills warden registered while the plugin stays enabled in Claude Code.
     skills_only_plugins: list[str] = field(default_factory=list)
+    # Skill names (bare or plugin:name) hidden from search and route; use_skill still loads them.
+    hidden: list[str] = field(default_factory=list)
 
 def load_registry(path=None) -> Registry:
     p = writable_config_path() if path is None else pathlib.Path(path)
@@ -30,7 +32,8 @@ def load_registry(path=None) -> Registry:
                     routing=d.get("routing") or {},  # "routing": null reads as none
                     auto_start=d.get("auto_start", []),
                     workflows=d.get("workflows") if d.get("workflows") is not None else {},
-                    skills_only_plugins=d.get("skills_only_plugins", []))
+                    skills_only_plugins=d.get("skills_only_plugins", []),
+                    hidden=d.get("hidden") or [])
 
 def save_registry(reg: Registry) -> None:
     reg.path.parent.mkdir(parents=True, exist_ok=True)
@@ -38,7 +41,7 @@ def save_registry(reg: Registry) -> None:
         {"mcp_servers": reg.mcp_servers, "skill_dirs": reg.skill_dirs,
          "migrations": reg.migrations, "routing": reg.routing,
          "auto_start": reg.auto_start, "workflows": reg.workflows,
-         "skills_only_plugins": reg.skills_only_plugins},
+         "skills_only_plugins": reg.skills_only_plugins, "hidden": reg.hidden},
         indent=2), encoding="utf-8")
 
 # --------------------------------------------------------------------------- #
@@ -119,4 +122,5 @@ def summary(reg) -> dict[str, Any]:
     return {"mcp_servers": sorted(reg.mcp_servers), "skill_dirs": list(reg.skill_dirs),
             "migrations": [m.get("id") for m in reg.migrations],
             "auto_start": list(reg.auto_start),
-            "workflows": reg.workflows, "skills_only_plugins": list(reg.skills_only_plugins)}
+            "workflows": reg.workflows, "skills_only_plugins": list(reg.skills_only_plugins),
+            "hidden_skills": list(reg.hidden)}

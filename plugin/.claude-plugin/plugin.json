@@ -1,0 +1,20 @@
+{
+  "name": "warden",
+  "version": "0.1.0",
+  "description": "See every plugin, skill and MCP server and choose where each is exposed: native, behind warden, or hidden. A pane of its own, and a $.warden noun other mods draw as a tab.",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "command": {
+      "type": "string",
+      "title": "warden command",
+      "description": "How to run the warden CLI, split on spaces (for a source checkout: python3 -m warden, with PYTHONPATH set below).",
+      "default": "warden"
+    },
+    "pythonPath": {
+      "type": "string",
+      "title": "PYTHONPATH",
+      "description": "Set for the warden command when it runs from a source checkout; empty for an installed warden.",
+      "default": ""
+    }
+  }
+}

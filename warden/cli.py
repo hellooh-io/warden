@@ -23,6 +23,10 @@ def build_parser():
     a.add_argument("--args", action="append", default=None); a.add_argument("--env", action="append", default=None)
     s = sub.add_parser("add-skill"); s.add_argument("path")
     sub.add_parser("list")
+    sub.add_parser("status", help="JSON: every plugin, skill and MCP server, and where it is exposed")
+    for verb, about in (("hide", "keep skills out of search and route (use_skill still loads them)"),
+                        ("unhide", "show hidden skills in search and route again")):
+        hp = sub.add_parser(verb, help=about); hp.add_argument("names", nargs="+", help="bare name or plugin:name")
     r = sub.add_parser("restore"); r.add_argument("--id", required=True)
     r.add_argument("--home", default=None,
                    help="Operate on this Claude home instead of the real ~/.claude (safe testing).")
@@ -154,6 +158,11 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         print(json.dumps(_listing(reg), indent=2)); return 0
     if cmd == "workflow":
         return _run_workflow(args, reg)
+    if cmd == "status":
+        from .status import status
+        print(json.dumps(status(reg, cenv), indent=2)); return 0
+    if cmd in ("hide", "unhide"):
+        return _run_hide(args, reg, cmd == "hide")
     if cmd in ("migrate", "restore", "cleanup", "import"):
         try:
             return _run_claude_side(cmd, args, reg, cenv, now)
@@ -196,10 +205,28 @@ def _run_claude_side(cmd, args, reg, cenv, now) -> int:
     plan = M.plan_migration(cenv, reg, targets)
     if not args.apply:
         print(M.render_plan(plan)); return 0
+    for line in plan.refused:
+        print(f"warden: not migrated: {line}", file=sys.stderr)
+    if plan.refused and not (plan.register_mcp or plan.register_skill_dirs or plan.keep_plugins):
+        return 1
     run_id, ts = now()
     man = M.apply_migration(cenv, reg, plan, run_id, ts)
     print(f"migrated (id={man['id']}). Restart Claude Code to apply. Restore with: warden restore --id {man['id']}")
     return 0
+
+
+def _run_hide(args, reg, hide: bool) -> int:
+    from .catalog import load_skills
+    from .visibility import resolve_names
+    if hide:
+        _found, missing, _amb = resolve_names(load_skills(reg.skill_dirs), args.names)
+        if missing:
+            print(f"warden: no skill named {', '.join(missing)}", file=sys.stderr); return 2
+        reg.hidden = _dedupe(reg.hidden + args.names)
+    else:
+        reg.hidden = [n for n in reg.hidden if n not in args.names]
+    R.save_registry(reg)
+    print(f"hidden: {', '.join(reg.hidden) or '(none)'}"); return 0
 
 
 def _listing(reg) -> dict:

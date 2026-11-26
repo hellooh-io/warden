@@ -1,0 +1,105 @@
+"""`warden status`: one JSON listing of every plugin, skill and MCP server, and where each one is exposed.
+
+Each item's ``state`` is one of:
+
+- ``native``: Claude Code loads it directly (in context every session).
+- ``warden``: behind warden; found through ``search`` and ``route``.
+- ``hidden``: behind warden, but kept out of ``search`` and ``route`` (the ``hidden`` list or
+  a workflow child); ``use_skill`` still loads it.
+- ``off``: a plugin that is installed but disabled, and not behind warden.
+
+The editor mods (the warden pane, a host's tab) read this; every change goes through the other
+CLI commands (``migrate``, ``restore``, ``hide``, ``unhide``, ``auto-start``).
+"""
+import pathlib
+from typing import Any
+
+from .catalog import load_skills
+from .visibility import hidden_paths, matches_for, validate_workflows
+
+
+def _migration_for(reg, kind: str, name: str):
+    """The id of the migration that moved ``name`` behind warden, or None."""
+    for m in reversed(reg.migrations):
+        reg_part = m.get("registered") or {}
+        if kind == "mcp" and name in (reg_part.get("mcp_servers") or []):
+            return m.get("id")
+        if kind == "plugin" and name in (reg_part.get("skills_only_plugins") or []):
+            return m.get("id")
+        for a in m.get("claude_actions") or []:
+            if kind == "plugin" and a.get("type") == "disable_plugin" and a.get("key") == name:
+                return m.get("id")
+            if kind == "skill" and a.get("type") == "move_personal_skill" and a.get("name") == name:
+                return m.get("id")
+    return None
+
+
+def _plugin_of(path: str, roots: dict[str, str]):
+    p = pathlib.Path(path)
+    for key, root in roots.items():
+        if pathlib.Path(root) in p.parents:
+            return key
+    return None
+
+
+def status(reg, cenv) -> dict[str, Any]:
+    enabled = cenv.enabled_plugins()
+    native_plugin_skills = cenv.discover_plugin_skills()
+    roots = {s["plugin_key"]: str(pathlib.Path(s["skills_root"]).resolve()) for s in native_plugin_skills}
+    installed = set(cenv._read_json(cenv.installed_plugins).get("plugins") or {})
+    skills = load_skills(reg.skill_dirs)
+    try:
+        wf = validate_workflows(reg.workflows, skills)
+    except ValueError:
+        wf = {}
+    hidden = hidden_paths(skills, wf, warn=False) if wf else set()
+    hidden |= {s["path"] for n in reg.hidden for s in matches_for(skills, n)}
+    auto = set(reg.auto_start)
+
+    items: list[dict[str, Any]] = []
+    registered_roots = {str(pathlib.Path(d).resolve()) for d in reg.skill_dirs}
+
+    for key in sorted(installed | set(enabled) | set(roots)):
+        behind = roots.get(key) in registered_roots
+        if key in reg.skills_only_plugins:
+            state = "warden"
+        elif behind and not enabled.get(key, True):
+            state = "warden"
+        elif enabled.get(key, key in installed):
+            state = "native"
+        else:
+            state = "off"
+        items.append({"kind": "plugin", "name": key, "state": state,
+                      "skills_only": key in reg.skills_only_plugins,
+                      "migration": _migration_for(reg, "plugin", key) if state == "warden" else None})
+
+    seen_paths = set()
+    for s in skills:
+        seen_paths.add(str(pathlib.Path(s["path"]).resolve()))
+        plugin = _plugin_of(s["path"], roots)
+        bare = plugin.split("@")[0] if plugin else None
+        items.append({"kind": "skill", "name": s["name"], "plugin": plugin,
+                      "ref": f"{bare}:{s['name']}" if bare else s["name"],
+                      "state": "hidden" if s["path"] in hidden else "warden",
+                      "auto_start": s["name"] in auto or (bare is not None and f"{bare}:{s['name']}" in auto),
+                      "description": s["description"],
+                      "migration": None if plugin else _migration_for(reg, "skill", s["name"])})
+
+    for s in native_plugin_skills:
+        key = s["plugin_key"]
+        if str(pathlib.Path(s["skill_md"]).resolve()) in seen_paths or not enabled.get(key, key in installed):
+            continue
+        items.append({"kind": "skill", "name": s["name"], "plugin": key,
+                      "ref": f"{key.split('@')[0]}:{s['name']}", "state": "native",
+                      "auto_start": False, "description": "", "migration": None})
+    for s in cenv.discover_personal_skills():
+        items.append({"kind": "skill", "name": s["name"], "plugin": None, "ref": s["name"],
+                      "state": "native", "auto_start": False, "description": "", "migration": None})
+
+    native_mcp = cenv.discover_mcp_servers()
+    for name in sorted(set(native_mcp) | set(reg.mcp_servers)):
+        warden = name in reg.mcp_servers
+        items.append({"kind": "mcp", "name": name, "state": "warden" if warden else "native",
+                      "migration": _migration_for(reg, "mcp", name) if warden else None})
+
+    return {"registry": str(reg.path), "items": items}

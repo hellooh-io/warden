@@ -123,6 +123,15 @@ def _workflows(reg=None) -> dict:
         return {}
 
 
+def _hidden(reg=None) -> list:
+    """The registry's per-skill hidden list, read on every call like the workflows block."""
+    try:
+        reg = _R.load_registry() if reg is None else reg
+        return [n for n in reg.hidden if isinstance(n, str)]
+    except Exception:
+        return []
+
+
 @mcp.tool()
 def search(query: str, limit: int = 5) -> list[dict[str, Any]]:
     """Search available MCP tools and Skills by name, description, or regex.
@@ -131,7 +140,7 @@ def search(query: str, limit: int = 5) -> list[dict[str, Any]]:
     "skill"). Use `call_tool` on a "tool" match or `use_skill` on a "skill"
     match to actually invoke it.
     """
-    return search_catalog(_V.visible(CATALOG, _workflows()), query, limit)
+    return search_catalog(_V.visible(CATALOG, _workflows(), _hidden()), query, limit)
 
 
 @mcp.tool()
@@ -178,7 +187,7 @@ def route(task: str, context: dict[str, Any] | None = None,
     """
     reg = _R.load_registry()
     routing = _routing.load_routing(reg)
-    return _routing.plan_route(_V.visible(CATALOG, _workflows(reg)), task, context, routing, mode)
+    return _routing.plan_route(_V.visible(CATALOG, _workflows(reg), _hidden(reg)), task, context, routing, mode)
 
 
 async def _rebuild_catalog() -> None:
