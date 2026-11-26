@@ -102,4 +102,28 @@ def status(reg, cenv) -> dict[str, Any]:
         items.append({"kind": "mcp", "name": name, "state": "warden" if warden else "native",
                       "migration": _migration_for(reg, "mcp", name) if warden else None})
 
+    _mark_workflows(items, reg.workflows if isinstance(reg.workflows, dict) else {})
     return {"registry": str(reg.path), "items": items}
+
+
+def _names(item) -> set:
+    return {item["name"], item.get("ref") or item["name"]}
+
+
+def _mark_workflows(items, workflows) -> None:
+    """Give each skill its ``workflow`` (the workflow it is a step of) and each workflow its ``children``,
+    native skills included, so the editor mods can group them and hide the steps from the / menu."""
+    skills = [i for i in items if i["kind"] == "skill"]
+    for i in skills:
+        i["workflow"], i["children"] = None, []
+    for parent, kids in workflows.items():
+        if not isinstance(kids, list):
+            continue
+        owner = next((i for i in skills if parent in _names(i)), None)
+        for kid in kids:
+            child = next((i for i in skills if kid in _names(i)), None)
+            if child is None:
+                continue
+            child["workflow"] = owner["ref"] if owner else parent
+            if owner:
+                owner["children"].append(child["ref"])

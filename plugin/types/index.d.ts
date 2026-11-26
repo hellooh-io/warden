@@ -20,6 +20,10 @@ export type WardenItem = {
   auto_start?: boolean
   skills_only?: boolean
   description?: string
+  /** A skill that is a step of a workflow: that workflow's ref. Hidden from the / menu, still runs. */
+  workflow?: string | null
+  /** A workflow's steps, by ref. */
+  children?: string[]
 }
 
 /** The whole listing, or `error` when the warden command could not run. */
@@ -36,6 +40,11 @@ export type Warden = {
    * warden <-> hidden hides or shows a skill in search and route.
    */
   move: (input: { kind: WardenItem['kind']; name: string; to: WardenPlace }) => Promise<WardenOutcome>
+  /**
+   * Makes skill `ref` a step of workflow `workflow` (a skill's ref), or of none with null. A step is
+   * kept out of the / menu and out of warden's search and route; it still runs when the workflow loads it.
+   */
+  group: (input: { ref: string; workflow: string | null }) => Promise<WardenOutcome>
   /** Loads a warden skill at every session start, or stops that. */
   autoStart: (input: { ref: string; on: boolean }) => Promise<WardenOutcome>
 }

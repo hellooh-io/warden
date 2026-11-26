@@ -123,6 +123,21 @@ function makeWarden(run: Run): Warden {
       }
       return apply(planMove(item, to), `${name}: ${PLACE_LABEL[to]}${note}`)
     },
+    group: async ({ ref, workflow }) => {
+      const skills = (await status({})).items.filter(i => i.kind === 'skill')
+      const steps: string[][] = []
+      for (const parent of skills.filter(i => i.children?.includes(ref) && i.ref !== workflow)) {
+        const rest = (parent.children ?? []).filter(c => c !== ref)
+        steps.push(rest.length ? ['workflow', 'set', parent.ref ?? parent.name, ...rest] : ['workflow', 'remove', parent.ref ?? parent.name])
+      }
+      if (workflow) {
+        const parent = skills.find(i => i.ref === workflow)
+        const kids = [...new Set([...(parent?.children ?? []), ref])]
+        steps.push(['workflow', 'set', workflow, ...kids])
+      }
+      const bare = (r: string) => r.split(':').pop() ?? r
+      return apply(steps, workflow ? `${bare(ref)} is now a step of ${bare(workflow)}, out of the / menu` : `${bare(ref)} is back in the / menu`)
+    },
     autoStart: async ({ ref, on }) =>
       apply([['auto-start', on ? 'add' : 'remove', ref]], `${ref}: ${on ? 'loads at every session start' : 'loads on demand'}`),
   }
@@ -167,6 +182,13 @@ export const register: Register = (on, options) => {
     return next(e)
   })
 
+  // A workflow's steps stay out of the / menu; typed in full or loaded by the workflow, they still run.
+  on('command.describe', async ($, e, next) => {
+    const r = await next(e)
+    const steps = await workflowSteps($)
+    return steps.has(e.command) ? { ...r, isHidden: true } : r
+  })
+
   on('command.run', { command: 'warden' }, async $ => {
     await update($, rev, n => n + 1)
     await $.ui.open({ id: PANE, title: 'warden' })
@@ -191,6 +213,21 @@ async function moveFromPane($: EngineInterface, item: WardenItem, to: WardenPlac
   const r = await $.warden.move({ kind: item.kind, name: item.name, to })
   await update($, busy, () => '')
   await update($, rev, n => n + 1)
+  $.ui.toast(r.message)
+}
+
+/** The commands a workflow's steps answer to: `plugin:name` for a plugin's skill, the bare name otherwise. */
+async function workflowSteps($: EngineInterface): Promise<Set<string>> {
+  const status = await $.warden.status({}).catch(() => null)
+  return new Set((status?.items ?? []).filter(i => i.kind === 'skill' && i.workflow).map(i => i.ref ?? i.name))
+}
+
+async function groupFromPane($: EngineInterface, item: WardenItem, workflow: string | null) {
+  await update($, busy, () => `${item.kind}:${item.name}`)
+  const r = await $.warden.group({ ref: item.ref ?? item.name, workflow })
+  await update($, busy, () => '')
+  await update($, rev, n => n + 1)
+  $.ui.invalidate('command.describe')
   $.ui.toast(r.message)
 }
 
@@ -239,6 +276,13 @@ export async function wardenView($: EngineInterface, els: Els) {
     const g = i.kind === 'skill' ? (i.plugin ? i.plugin.split('@')[0] ?? i.plugin : 'Personal') : ''
     groups.set(g, [...(groups.get(g) ?? []), i])
   }
+  // A workflow's steps sit right under it, indented; a step whose workflow is elsewhere stays in place.
+  for (const [g, rows] of groups) {
+    const refs = new Set(rows.map(r => r.ref))
+    const top = rows.filter(r => !r.workflow || !refs.has(r.workflow))
+    groups.set(g, top.flatMap(r => [r, ...rows.filter(c => c.workflow && c.workflow === r.ref)]))
+  }
+  const bare = (r: string) => r.split(':').pop() ?? r
   return (
     <Box flexDirection="column" gap={2}>
       <Box flexDirection="column">
@@ -265,15 +309,35 @@ export async function wardenView($: EngineInterface, els: Els) {
               const isBusy = running === `${item.kind}:${item.name}`
               const choices = choicesFor(item)
               const { name, source } = titleOf(item)
-              const hint = isBusy ? 'Updating...' : SHORT_HINT[item.state]
+              const isStep = item.kind === 'skill' && !!item.workflow
+              const steps = item.children?.length ?? 0
+              const hint = isBusy
+                ? 'Updating...'
+                : isStep
+                  ? `Step of ${bare(item.workflow ?? '')} · out of the / menu`
+                  : steps
+                    ? `Workflow · ${steps} step${steps === 1 ? '' : 's'} · ${SHORT_HINT[item.state]}`
+                    : SHORT_HINT[item.state]
+              // Any other skill of the same group can be this one's workflow.
+              const parents = rows.filter(r => r.ref !== item.ref && !r.workflow && r.ref)
               return (
-                <Box key={`row-${item.kind}-${item.name}`} flexDirection="row" alignItems="center" gap={2}>
+                <Box key={`row-${item.kind}-${item.name}`} flexDirection="row" alignItems="center" gap={2} paddingLeft={isStep ? 3 : 0}>
                   <Box flexDirection="column" flexGrow={1} flexShrink={1}>
-                    <Text weight="medium">{name}</Text>
+                    <Text weight="medium" dimColor={isStep}>{isStep ? `\u21B3 ${name}` : name}</Text>
                     <Text size="footnote" dimColor wrap="wrap">
                       {[source, hint].filter(Boolean).join('  ·  ')}
                     </Text>
                   </Box>
+                  {item.kind === 'skill' && steps === 0 && !isBusy && (
+                    <Box flexShrink={0}>
+                      <Select
+                        key={`flow-${item.name}`}
+                        options={[{ value: '', label: 'No workflow' }, ...parents.map(r => ({ value: r.ref ?? r.name, label: `In ${bare(r.ref ?? r.name)}` }))]}
+                        value={item.workflow ?? ''}
+                        onSelect={v => v !== (item.workflow ?? '') && groupFromPane($, item, v || null)}
+                      />
+                    </Box>
+                  )}
                   {item.kind === 'skill' && item.state === 'warden' && (
                     <Box flexShrink={0}>
                       <Select

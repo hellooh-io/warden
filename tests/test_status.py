@@ -56,6 +56,13 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(_run(["restore", "--id", plugin["migration"]], self.env, self.home)[0], 0)
         self.assertEqual(_by(self.status(), "plugin", "alpha@example-market")["state"], "native")
 
+    def test_workflow_marks_native_skills(self):
+        self.assertEqual(_run(["workflow", "set", "myskill", "alpha:alpha"], self.env, self.home)[0], 0)
+        items = self.status()
+        self.assertEqual(_by(items, "skill", "alpha")["workflow"], "myskill")
+        self.assertEqual(_by(items, "skill", "myskill")["children"], ["alpha:alpha"])
+        self.assertEqual(_by(items, "skill", "alpha")["state"], "native")
+
     def test_hide_refuses_an_unknown_skill(self):
         self.assertEqual(_run(["hide", "nope"], self.env, self.home)[0], 2)
 

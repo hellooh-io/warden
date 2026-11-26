@@ -101,6 +101,32 @@ test("a native plugin's skill moves its whole plugin behind warden", async ($, o
   await ui.unmount()
 })
 
+test('a skill put in a workflow leaves the / menu and sits under it', async ($, on) => {
+  const calls: string[][] = []
+  let grouped = false
+  on('process.run', (_$, e) => {
+    calls.push(e.argv.slice(1))
+    if (e.argv[1] === 'workflow') grouped = true
+    const items = [
+      { kind: 'skill', name: 'scoping', plugin: 'alpha@mkt', ref: 'alpha:scoping', state: 'native', children: grouped ? ['alpha:plan'] : [] },
+      { kind: 'skill', name: 'plan', plugin: 'alpha@mkt', ref: 'alpha:plan', state: 'native', workflow: grouped ? 'alpha:scoping' : null },
+    ]
+    return ran(e.argv[1] === 'status' ? JSON.stringify({ registry: '/r', items }) : 'ok')
+  })
+  on('ui.toast', () => ({ value: undefined }))
+  on('ui.invalidate', () => ({ value: undefined }))
+  on('command.describe', (_$, e) => ({ description: e.description, isHidden: e.isHidden }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'tab-skills' })
+  await ui.select({ key: 'flow-plan', value: 'alpha:scoping' })
+  expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:plan'])
+  expect((await ui.find({ type: 'Text', text: /Step of scoping/ }))?.text).toContain('out of the / menu')
+  await ui.unmount()
+  const base = { description: 'd', isHidden: false, immediate: false, provider: { plugin: 'alpha', tier: 'user' } } as const
+  expect((await $.command.describe({ ...base, command: 'alpha:plan' })).isHidden).toBe(true)
+  expect((await $.command.describe({ ...base, command: 'alpha:scoping' })).isHidden).toBe(false)
+})
+
 test('a warden command that will not run says so', async ($, on) => {
   on('process.run', () => ran('', 127, 'warden: not found'))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })

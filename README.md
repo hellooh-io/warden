@@ -634,6 +634,15 @@ native plugin's skill moves the whole plugin behind warden (and hides that one
 skill), and picking Native moves the whole plugin back. An MCP server picks Native or Warden.
 A warden skill also picks On demand or At session start (auto-start).
 
+A skill can also be made a step of a workflow: its row's workflow picker lists
+the other skills of the same plugin (`warden workflow set` underneath). A step
+is drawn under its workflow and kept out of the `/` typeahead (the mod's
+`command.describe` hook), and out of warden's `search` and `route`. It stays
+native if it was native: it still runs when its workflow loads it, when the
+model calls it, or when typed in full. Workflows may name native skills
+(`plugin:name`), and `warden status` reports each skill's `workflow` and each
+workflow's `children`.
+
 Native to Warden runs `warden migrate ... --apply` for that one item, Warden to
 Native runs `warden restore` on the migration that moved it, and Warden and
 Hidden switch with `warden hide` and `warden unhide`. A plugin's skills move
