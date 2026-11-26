@@ -225,24 +225,33 @@ function toggle({ Box, Text, Button, Svg }: Els, key: string, label: string, isO
   )
 }
 
-/** A segmented control: a track with the chosen segment raised. */
+/** A segmented control: a rounded track, the chosen segment a raised rounded pill. */
 function segmented({ Box, Text, Button }: Els, key: string, options: readonly (readonly [string, string])[], chosen: string, pick?: (id: string) => unknown, small = false) {
-  const pad = small ? ' ' : '  '
   return (
-    <Box key={`seg-${key}`} flexDirection="row" backgroundColor={FILL}>
+    <Box key={`seg-${key}`} flexDirection="row" alignItems="center" backgroundColor={FILL} borderStyle="round" borderColor={FILL}>
       {options.map(([id, name]) => {
         const isChosen = id === chosen
-        const face = (
-          <Text size={small ? 'footnote' : 'body'} weight={isChosen ? 'semibold' : 'regular'} dimColor={!isChosen} backgroundColor={isChosen ? SELECTED : undefined}>
-            {`${pad}${name}${pad}`}
+        const label = (
+          <Text size={small ? 'footnote' : 'body'} weight={isChosen ? 'semibold' : 'medium'} dimColor={!isChosen}>
+            {name}
           </Text>
         )
-        return isChosen || !pick ? (
-          <Box key={`seg-${key}-${id}`}>{face}</Box>
-        ) : (
-          <Button key={`${key}-${id}`} plain onPress={() => pick(id)}>
-            {face}
-          </Button>
+        return (
+          <Box
+            key={`seg-${key}-${id}`}
+            borderStyle="round"
+            borderColor={isChosen ? EDGE : 'transparent'}
+            backgroundColor={isChosen ? SELECTED : 'transparent'}
+            paddingX={small ? 1 : 2}
+          >
+            {isChosen || !pick ? (
+              label
+            ) : (
+              <Button key={`${key}-${id}`} plain onPress={() => pick(id)}>
+                {label}
+              </Button>
+            )}
+          </Box>
         )
       })}
     </Box>
@@ -327,7 +336,7 @@ export async function wardenView($: EngineInterface, els: Els) {
               const locked = item.kind === 'skill' && !!item.plugin && item.state === 'native'
               const places = on ? placesFor(item) : []
               const { name, source } = titleOf(item)
-              const hint = isBusy ? 'Updating...' : locked ? 'Moves with its plugin' : SHORT_HINT[item.state]
+              const hint = isBusy ? 'Updating...' : locked ? 'Loads with its plugin' : SHORT_HINT[item.state]
               return (
                 <Box key={`row-${item.kind}-${item.name}`} flexDirection="column" gap={0}>
                   <Box flexDirection="row" alignItems="center" gap={2}>
@@ -338,12 +347,14 @@ export async function wardenView($: EngineInterface, els: Els) {
                       </Text>
                     </Box>
                     <Box flexShrink={0}>
-                      {off && !locked
-                        ? toggle(els, `switch-${item.kind}-${item.name}`, name, on, isBusy ? undefined : () => moveFromPane($, item, on ? off : onPlace(item)))
-                        : toggle(els, `switch-${item.kind}-${item.name}`, name, true)}
+                      {item.kind === 'mcp'
+                        ? segmented(els, `place-${item.kind}-${item.name}`, placesFor(item).map(p => [p, PLACE_LABEL[p]] as const), item.state, isBusy ? undefined : id => moveFromPane($, item, id as WardenPlace), true)
+                        : locked
+                          ? toggle(els, `switch-${item.kind}-${item.name}`, name, true, () => $.ui.toast(`${name} moves with ${item.plugin}: move that plugin to Warden first`))
+                          : off && toggle(els, `switch-${item.kind}-${item.name}`, name, on, isBusy ? undefined : () => moveFromPane($, item, on ? off : onPlace(item)))}
                     </Box>
                   </Box>
-                  {(places.length > 0 || (item.kind === 'skill' && item.state === 'warden')) && (
+                  {item.kind !== 'mcp' && (places.length > 0 || (item.kind === 'skill' && item.state === 'warden')) && (
                     <Box flexDirection="row" alignItems="center" gap={2} paddingTop={0}>
                       {places.length > 0 &&
                         segmented(els, `place-${item.kind}-${item.name}`, places.map(p => [p, PLACE_LABEL[p]] as const), item.state, isBusy ? undefined : id => moveFromPane($, item, id as WardenPlace), true)}
