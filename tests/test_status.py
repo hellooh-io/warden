@@ -79,6 +79,11 @@ class StatusTests(unittest.TestCase):
         found = {f["workflow"]: f["steps"] for f in json.loads(out.getvalue())["suggestions"]}
         self.assertEqual(found.get("router"), ["alpha:alpha", "myskill"])
 
+    def test_folded_description_is_read_whole(self):
+        from warden.catalog import _parse_frontmatter
+        meta = _parse_frontmatter("---\nname: a\ndescription: >\n  Whole-repo audit.\n  Ranked.\n---\nBody")
+        self.assertEqual(meta["description"], "Whole-repo audit. Ranked.")
+
     def test_hide_refuses_an_unknown_skill(self):
         self.assertEqual(_run(["hide", "nope"], self.env, self.home)[0], 2)
 

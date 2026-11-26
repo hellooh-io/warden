@@ -509,9 +509,17 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
   )
 }
 
+/** The first sentence of a description, for a quiet one-line subtitle. */
+const firstSentence = (text = '') => {
+  const t = text.replace(/\s+/g, ' ').trim()
+  const end = t.search(/[.!?](\s|$)/)
+  const one = end === -1 ? t : t.slice(0, end + 1)
+  return one.length > 110 ? `${one.slice(0, 107)}...` : one
+}
+
 /** Skills: whether each one shows in the / menu (a workflow's step hides unless you show it). */
 async function skillsView($: EngineInterface, els: Els, status: WardenStatus) {
-  const { Select } = els
+  const { Box, Text, Select } = els
   const running = await read($, busy)
   const skills = status.items.filter(i => i.kind === 'skill')
   const groups = new Map<string, WardenItem[]>()
@@ -519,20 +527,26 @@ async function skillsView($: EngineInterface, els: Els, status: WardenStatus) {
     const g = s.plugin ? s.plugin.split('@')[0] ?? s.plugin : 'Personal'
     groups.set(g, [...(groups.get(g) ?? []), s])
   }
-  return [...groups].map(([g, list]) =>
-    card(els, `menu-${g}`, g, list.map(i => itemRow($, els, i, running, {
-      hint: i.workflows?.length ? `Step of ${i.workflows.map(bare).join(', ')}` : i.description ? i.description.slice(0, 90) : undefined,
-      noPicker: true,
-      extra: (
-        <Select
-          key={`menu-${refOf(i)}`}
-          label="/ menu"
-          options={[{ value: 'shown', label: 'Shown' }, { value: 'hidden', label: 'Hidden' }]}
-          value={i.in_menu === false ? 'hidden' : 'shown'}
-          onSelect={v => (v === 'shown') !== (i.in_menu !== false) && menuFromPane($, i, v === 'shown')}
-        />
-      ),
-    }))),
+  return (
+    <Box flexDirection="column" gap={2}>
+      <Text size="footnote" dimColor wrap="wrap">
+        Choose which skills appear when you type / in the prompt. A hidden skill still works: Claude and its workflow can load it.
+      </Text>
+      {[...groups].map(([g, list]) =>
+        card(els, `menu-${g}`, g, list.map(i => itemRow($, els, i, running, {
+          hint: i.workflows?.length ? `Step of ${i.workflows.map(bare).join(', ')}` : firstSentence(i.description) || ' ',
+          noPicker: true,
+          extra: (
+            <Select
+              key={`menu-${refOf(i)}`}
+              options={[{ value: 'shown', label: 'Shown' }, { value: 'hidden', label: 'Hidden' }]}
+              value={i.in_menu === false ? 'hidden' : 'shown'}
+              onSelect={v => (v === 'shown') !== (i.in_menu !== false) && menuFromPane($, i, v === 'shown')}
+            />
+          ),
+        }))),
+      )}
+    </Box>
   )
 }
 

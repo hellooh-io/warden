@@ -49,10 +49,18 @@ def _parse_frontmatter(text: str) -> dict[str, str]:
     if end == -1:
         return {}
     meta: dict[str, str] = {}
+    key = None
     for line in text[3:end].strip().splitlines():
+        # An indented line continues a block scalar (`description: >` or `|`) or a wrapped value.
+        if key and line[:1] in (" ", "\t") and line.strip():
+            meta[key] = f"{meta[key]} {line.strip()}".strip()
+            continue
         if ":" in line:
-            key, value = line.split(":", 1)
-            meta[key.strip()] = value.strip().strip('"')
+            k, value = line.split(":", 1)
+            key = k.strip()
+            value = value.strip()
+            meta[key] = "" if value in (">", "|", ">-", "|-", ">+", "|+") else value.strip('"')
+    meta = {k: v.strip().strip('"') for k, v in meta.items()}
     return meta
 
 
