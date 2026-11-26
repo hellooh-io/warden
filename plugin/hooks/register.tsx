@@ -442,7 +442,7 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
     const kids = (item.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
     const row = itemRow($, els, item, running, {
       depth,
-      title: stage ? `${stage}. ${titleOf(item).name}` : undefined,
+      title: stage ? `↳ ${stage}. ${titleOf(item).name}` : undefined,
       hint: depth ? stageHint(item) : `${hintOf(item)}  ·  ${firstSentence(item.description)}`,
       extra: extra(item),
       noPicker: true,
