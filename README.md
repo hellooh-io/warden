@@ -164,6 +164,7 @@ subcommand is `serve`.
 | `warden restore --id <migration-id> [--home <dir>]` | Reverses a migration. It puts back the changes in Claude. Add `--home <dir>` for a test home. |
 | `warden routing show` | Prints the routing configuration as JSON. |
 | `warden routing set-mode <auto\|ask>` | Sets the default routing mode. |
+| `warden routing assist <on\|off>` | Beta, off by default. Turns assisted picking on or off: with it on, `route` ranks through the decision engine. With it off, `route` uses the lexical scorer and never loads an engine. Refer to [Choosing a decision engine](#choosing-a-decision-engine). |
 | `warden routing prefer <name...>` | Adds names to `priority_order`. |
 | `warden routing exclude <name...>` | Adds names to `exclude`. |
 | `warden routing describe <name> <text>` / `warden routing describe <name> --clear` | Sets or removes a routing-only description override. |
@@ -198,7 +199,7 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
   Each target is an array of names or keys, or the text `"all"`.
 - `restore` — `params: {id}`.
 - `get_routing` — returns the routing configuration.
-- `set_routing` — `params: {mode?, priority_order?, exclude?, rules?,
+- `set_routing` — `params: {mode?, assist?, priority_order?, exclude?, rules?,
   descriptions?, engine?}`. It changes the routing configuration. Each given
   key replaces the stored one, except `engine`, which merges onto the stored
   block when it names the same engine (or none) and that block still
@@ -284,12 +285,21 @@ warden routing show
 
 ### Choosing a decision engine
 
-The decision engine is the part of `route` that ranks the catalog for a task.
-warden has four built in, and you can add your own. Set one with a single
-config key, `routing.engine`, or with the CLI:
+**Assisted picking is a beta, and it is off by default.** With it off, `route`
+ranks with `fuzzy`, the lexical scorer, and never loads an engine, whatever
+`routing.engine` says. Turn it on with one key, `routing.assist`, or with the
+CLI (`admin` `set_routing` takes `assist` too):
+
+```bash
+warden routing assist on         # off again: warden routing assist off
+```
+
+The decision engine is the part of `route` that ranks the catalog for a task
+while assisted picking is on. warden has four built in, and you can add your
+own. Set one with a single config key, `routing.engine`, or with the CLI.
 
 model2vec is the recommended default. Install it and fetch its weights, and
-`route` uses it with no config at all:
+with assisted picking on, `route` uses it with no other config:
 
 ```bash
 pip install 'warden[semantic]'
@@ -297,7 +307,7 @@ warden engine download model2vec
 warden engine list               # each engine, whether it can run here, which is default and active
 ```
 
-With no `routing.engine`, `route` uses model2vec when it can run. Without the
+With assisted picking on and no `routing.engine`, `route` uses model2vec when it can run. Without the
 extra or the weights it uses `fuzzy` silently, with no fallback reason or
 warning, so a bare install routes exactly as before engines existed. Set
 `routing.engine` (for example `warden engine use fuzzy` to force word overlap)
@@ -323,8 +333,8 @@ agent's subagent, not by warden, so the eval skips it.
 
 #### fuzzy (without model2vec)
 
-This is what you get when model2vec is not installed, and what `warden engine
-use fuzzy` forces. Select it when your tasks use the same words as your tool
+This is what you get with assisted picking off (the default), when model2vec is
+not installed, and what `warden engine use fuzzy` forces. Select it when your tasks use the same words as your tool
 descriptions, or when you want nothing extra installed. It scores word overlap between the task
 and each tool's name, description and argument names.
 
@@ -345,7 +355,8 @@ pip install -e ".[semantic]"           # from a source checkout
 warden engine download model2vec       # fetches the pinned weights, prints the path to stderr
 ```
 
-No `warden engine use` is needed: with no `routing.engine`, it is the default.
+No `warden engine use` is needed: with assisted picking on and no
+`routing.engine`, it is the default.
 
 - Costs: about 130 MB of weights (`minishlab/potion-base-32M` at
   `1e5a03f8eeb2c98b928fbbd846f22f816360919f`). The `semantic` extra adds
@@ -545,6 +556,7 @@ arguments to make the engine:
 
 ```bash
 warden engine use my_engine:WordMatch
+warden routing assist on       # the beta switch: route() uses no engine while it is off
 ```
 
 ```json
@@ -661,9 +673,9 @@ that a capability is not available, use warden first:
 1. Call `route` with a short description of the task. Add the current file
    path if you have one. `route` returns the best tool or Skill to use.
    It may return `chosen: null`. Then pick one of the candidates, if
-   any, or call `search`. When `route` returns a `delegate`
-   instruction, give the task and the candidates to a small, cheap
-   subagent and call the tool it picks.
+   any, or call `search`. With assisted picking on (a beta you can turn
+   on), `route` may return a `delegate` instruction: give the task and
+   the candidates to a small, cheap subagent and call the tool it picks.
 2. Or call `search` to find a capability by keyword.
 3. Then call `call_tool` or `use_skill` on the result.
 ```

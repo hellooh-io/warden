@@ -22,7 +22,7 @@ def _dense(entries, order):
 
 
 def _route(task, routing=None, mode=None, dense=None):
-    routing = _validate_routing({**(routing or {}), "engine": {"name": "delegate", **(routing or {}).get("engine", {})}})
+    routing = _validate_routing({**(routing or {}), "assist": True, "engine": {"name": "delegate", **(routing or {}).get("engine", {})}})
     with mock.patch.object(model2vec, "available", return_value=(dense is not None, "x")), \
             mock.patch.object(model2vec, "rank", side_effect=lambda t, ents: _dense(ents, dense or [])), \
             mock.patch("sys.stderr", new_callable=io.StringIO):
@@ -53,7 +53,7 @@ class DelegateTests(unittest.TestCase):
 
     def test_ranked_first_then_padding(self):
         got = _route("dig a hole")
-        lexical = plan_route(SHOVELS, "dig a hole", None, {"engine": {"name": "fuzzy"}}, None)
+        lexical = plan_route(SHOVELS, "dig a hole", None, {"assist": True, "engine": {"name": "fuzzy"}}, None)
         n = len(lexical["candidates"])
         self.assertEqual({c["name"] for c in got["candidates"][:n]}, {c["name"] for c in lexical["candidates"]})
         self.assertEqual([c["reasons"][0] for c in got["candidates"]],
@@ -66,14 +66,14 @@ class DelegateTests(unittest.TestCase):
 
     def test_default_cut_is_twenty(self):
         catalog = [{"type": "tool", "server": "s", "name": f"t{i}", "description": f"tool {i}"} for i in range(30)]
-        routing = _validate_routing({"engine": {"name": "delegate"}})
+        routing = _validate_routing({"assist": True, "engine": {"name": "delegate"}})
         with mock.patch.object(model2vec, "available", return_value=(False, "x")):
             got = plan_route(catalog, "zzz", None, routing, None)
         self.assertEqual(len(got["candidates"]), DELEGATE_TOP_K)
 
     def test_tie_window_is_rejected_because_the_order_is_decided(self):
         with self.assertRaisesRegex(ValueError, "delegate does not use tie_window: its order is decided"):
-            _validate_routing({"engine": {"name": "delegate", "tie_window": 0.1}})
+            _validate_routing({"assist": True, "engine": {"name": "delegate", "tie_window": 0.1}})
 
     def test_exclude_applies_and_no_candidates_drops_the_instruction(self):
         got = _route("dig a hole", {"exclude": [e["name"] for e in SHOVELS]}, dense=[])
@@ -92,7 +92,7 @@ class DelegateTests(unittest.TestCase):
 @unittest.skipUnless(HAVE_M2V, "requires model2vec and the pinned potion-base-32M snapshot")
 class RealDelegateTests(unittest.TestCase):
     def test_semantic_candidates_reach_the_agent(self):
-        routing = _validate_routing({"engine": {"name": "delegate"}})
+        routing = _validate_routing({"assist": True, "engine": {"name": "delegate"}})
         got = plan_route(SHOVELS, "putting in some tulip bulbs", None, routing, None)
         self.assertIsNone(got["chosen"])
         self.assertIn("delegate", got)

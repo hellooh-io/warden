@@ -19,8 +19,9 @@ class AgentFilesTests(unittest.TestCase):
 
     def test_block_tells_agent_how_to_handle_delegate(self):
         block = " ".join(A.capability_block().split())
-        self.assertIn("When `route` returns a `delegate` instruction, give the task and the candidates "
-                      "to a small, cheap subagent and call the tool it picks.", block)
+        self.assertIn("With assisted picking on (a beta you can turn on), `route` may return a `delegate` "
+                      "instruction: give the task and the candidates to a small, cheap subagent and call "
+                      "the tool it picks.", block)
 
     def test_readme_copy_matches_block(self):
         readme = pathlib.Path(__file__).resolve().parent.parent / "README.md"

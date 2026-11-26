@@ -6,11 +6,14 @@ this goal. This document changes over time. Open an issue to propose a change.
 
 ## Shipped
 
-- Unreleased — swappable decision engines. The part of `route` that ranks
-  the catalog is a decision engine, set with one key, `routing.engine`
-  (`warden engine list|use|download|eval`). Unset, it is model2vec when it
-  can run, else `fuzzy`, the word-overlap scorer, silently, so a bare install
-  routes as before.
+- Unreleased — assisted picking is a beta you can turn on (`routing.assist`,
+  `warden routing assist on|off`, or `admin` `set_routing`). It is off by
+  default: `route` then ranks with `fuzzy`, the word-overlap scorer, and never
+  loads an engine. With it on, `route` ranks through the decision engines below.
+- Unreleased — swappable decision engines (beta, behind `routing.assist`). The
+  part of `route` that ranks the catalog is a decision engine, set with one key,
+  `routing.engine` (`warden engine list|use|download|eval`). Unset, it is
+  model2vec when it can run, else `fuzzy` silently.
   - Done: the engine contract in `warden/engines` and custom engines by
     import path (`"name": "pkg.module:factory"`), with a README example that
     a test runs.

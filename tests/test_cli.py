@@ -358,6 +358,7 @@ class EngineCliTests(unittest.TestCase):
     def test_engine_use_writes_block_with_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = self._env(tmp)
+            self._run(["routing", "assist", "on"], env)
             with _fake_engine(_oracle_rank):
                 rc, out, err = self._run(["engine", "use", "model2vec", "--tie-window", "0.1", "--top-k", "3",
                                           "--option", "model=m", "--option", "revision=r"], env)
@@ -412,8 +413,25 @@ class EngineCliTests(unittest.TestCase):
         self.assertIn("model2vec (default): unavailable: no weights here\n    a test engine", out)
         with _fake_engine(_oracle_rank):
             _, out, _ = self._run(["engine", "list"])
+        self.assertIn("model2vec (default): available", out)  # assisted picking is off by default
+        self.assertIn("fuzzy (active): available", out)
+        self.assertEqual(self._run(["routing", "assist", "on"])[0], 0)
+        with _fake_engine(_oracle_rank):
+            _, out, _ = self._run(["engine", "list"])
         self.assertIn("model2vec (default, active): available", out)
         self.assertIn("fuzzy: available", out)
+
+    def test_routing_assist_toggles_and_engine_use_notes_when_off(self):
+        cfg = self._write_config({})
+        _, _, err = self._run(["engine", "use", "delegate"])
+        self.assertIn("warden routing assist on", err)
+        rc, out, _ = self._run(["routing", "assist", "on"])
+        self.assertEqual((rc, json.loads(cfg.read_text())["routing"]["assist"]), (0, True))
+        self.assertIn("beta", out)
+        _, _, err = self._run(["engine", "use", "delegate"])
+        self.assertNotIn("warden routing assist on", err)
+        self.assertEqual(self._run(["routing", "assist", "off"])[0], 0)
+        self.assertIs(json.loads(cfg.read_text())["routing"]["assist"], False)
 
     def _write_config(self, data):
         cfg = pathlib.Path(self.tmp_env["WARDEN_CONFIG"])
@@ -424,7 +442,7 @@ class EngineCliTests(unittest.TestCase):
     def test_broken_custom_engine_never_locks_the_config(self):
         with tempfile.TemporaryDirectory() as mods:
             pathlib.Path(mods, "raises_value_error.py").write_text("raise ValueError('bad at import')\n")
-            cfg = self._write_config({"routing": {"mode": "ask", "engine": {"name": "raises_value_error:E"}}})
+            cfg = self._write_config({"routing": {"mode": "ask", "assist": True, "engine": {"name": "raises_value_error:E"}}})
             with mock.patch.object(sys, "path", [mods] + sys.path), mock.patch.dict(sys.modules), \
                     mock.patch.dict(engines._loaded):
                 self.assertEqual(self._run(["routing", "show"])[0], 0)
@@ -461,7 +479,7 @@ class EngineCliTests(unittest.TestCase):
         loads.assert_not_called()
 
     def test_engine_list_shows_the_validate_message_for_bad_options(self):
-        self._write_config({"routing": {"engine": {"name": "model2vec", "floor": 1}}})
+        self._write_config({"routing": {"assist": True, "engine": {"name": "model2vec", "floor": 1}}})
         rc, out, _ = self._run(["engine", "list"])
         self.assertEqual(rc, 0)
         self.assertIn("model2vec (default, active): unavailable: ValueError: unknown key(s): floor", out)

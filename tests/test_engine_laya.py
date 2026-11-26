@@ -71,7 +71,7 @@ def _no_m2v():
 
 
 def _route(agent, entries, routing=None, context=None):
-    routing = _validate_routing({**(routing or {}), "engine": {"name": "laya"}})
+    routing = _validate_routing({**(routing or {}), "assist": True, "engine": {"name": "laya"}})
     rank = lambda task, entries, options: laya.Laya().rank(task, entries, {})
     with _no_m2v(), _agent(agent), patch_engines({"laya": FakeEngine(rank, lambda options: (True, "ok"))}):
         return plan_route(entries, "digging holes", context, routing, None)
@@ -290,7 +290,7 @@ class LayaEngineTests(unittest.TestCase):
 class RealLayaTests(unittest.TestCase):
     def test_route_uses_vega_and_returns_its_fields(self):
         cat = CATALOGS["web_search"]
-        routing = _validate_routing({**cat["routing"], "engine": {"name": "laya"}})
+        routing = _validate_routing({**cat["routing"], "assist": True, "engine": {"name": "laya"}})
         task = cat["cases"][0]["task"]
         got = plan_route(cat["entries"], task, None, routing, None)
         self.assertTrue(got["candidates"])

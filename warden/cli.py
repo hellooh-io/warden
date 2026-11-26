@@ -42,6 +42,8 @@ def build_parser():
     rtsub = rt.add_subparsers(dest="routing_cmd")
     rtsub.add_parser("show")
     sm = rtsub.add_parser("set-mode"); sm.add_argument("mode", choices=["auto", "ask"])
+    asst = rtsub.add_parser("assist", help="beta: let route() pick through a decision engine (default off)")
+    asst.add_argument("state", choices=["on", "off"])
     pf = rtsub.add_parser("prefer")
     pf.add_argument("names", nargs="+", help="append to priority_order (order-preserving, deduped)")
     ex = rtsub.add_parser("exclude")
@@ -191,7 +193,7 @@ def _run_routing(args, reg) -> int:
     from .routing import load_routing, save_routing
     sub = args.routing_cmd
     if sub is None:
-        print("usage: warden routing {show,set-mode,prefer,exclude,describe,add-rule}", file=sys.stderr)
+        print("usage: warden routing {show,set-mode,assist,prefer,exclude,describe,add-rule}", file=sys.stderr)
         return 2
     block = load_routing(reg)  # validated, defaults filled
     if sub == "show":
@@ -199,6 +201,12 @@ def _run_routing(args, reg) -> int:
     if sub == "set-mode":
         block["mode"] = args.mode
         save_routing(reg, block); print(f"routing mode: {args.mode}"); return 0
+    if sub == "assist":
+        block["assist"] = args.state == "on"
+        save_routing(reg, block)
+        print(f"routing assist: {args.state}" + (" (beta: route() picks through the engine; see warden engine list)"
+                                                 if block["assist"] else " (route() uses the lexical scorer)"))
+        return 0
     if sub == "prefer":
         block["priority_order"] = _dedupe(block["priority_order"] + args.names)
         save_routing(reg, block); print(f"priority_order: {block['priority_order']}"); return 0
@@ -288,7 +296,9 @@ def _run_engine(args, reg) -> int:
     if sub == "list":
         from .routing import DEFAULT_ENGINE
         rows = [(name, *_probe(name, configured)) for name in _engine_names(configured)]
-        if configured:
+        if not block.get("assist"):  # assisted picking off: route() never loads an engine
+            active = "fuzzy"
+        elif configured:
             active = configured["name"]
         else:  # no routing.engine: the default when it can run, else fuzzy
             active = DEFAULT_ENGINE if any(n == DEFAULT_ENGINE and ok for n, _, ok, _ in rows) else "fuzzy"
@@ -322,6 +332,9 @@ def _run_engine(args, reg) -> int:
         if not ok:
             print(f"note: engine {args.name} unavailable: {why}; route() will fall back to fuzzy",
                   file=sys.stderr)
+        if not reg.routing.get("assist"):
+            print("note: assisted picking is off, so route() stays lexical; turn the beta on with "
+                  "`warden routing assist on`", file=sys.stderr)
         return 0
     if sub == "download":
         engine, options, exc = prepare(_block_for(configured, args.name))
@@ -367,7 +380,8 @@ def _run_eval(args, configured) -> int:
     for name in ["fuzzy"] + names:
         got = {}
         for cat_name, cat in fixture.CATALOGS.items():
-            routing = dict(cat["routing"], engine=_block_for(configured, name))  # fuzzy: forced, not the default
+            # assist on: eval measures the engines whatever the stored switch says
+            routing = dict(cat["routing"], assist=True, engine=_block_for(configured, name))  # fuzzy: forced
             for i, case in enumerate(cat["cases"]):
                 got[cat_name, i] = plan_route(cat["entries"], case["task"], None, routing, None)
         if any("delegate" in r for r in got.values()):  # an engine that hands the pick to the agent

@@ -39,7 +39,7 @@ def _backend(scores, abstain=None, seen=None):
 
 def _routing(engine_block=None, **overrides):
     block = {"mode": "auto", "priority_order": [], "exclude": [], "rules": [],
-             "engine": {"name": "model2vec", **(engine_block or {})}}
+             "assist": True, "engine": {"name": "model2vec", **(engine_block or {})}}
     block.update(overrides)
     return _validate_routing(block)
 
@@ -301,18 +301,31 @@ class DefaultEngineTests(unittest.TestCase):
         return got, err.getvalue()
 
     def test_absent_block_uses_model2vec_when_available(self):
-        got, err = self._route(_validate_routing({}), _backend({"get_weather": 0.9, "create_issue": 0.1})["model2vec"])
+        got, err = self._route(_validate_routing({"assist": True}), _backend({"get_weather": 0.9, "create_issue": 0.1})["model2vec"])
         self.assertEqual(got["chosen"]["name"], "get_weather")
         self.assertEqual(got["chosen"]["reasons"], ["model2vec 0.90"])
         self.assertEqual(err, "")
 
     def test_absent_block_falls_back_to_fuzzy_silently(self):
         fake = FakeEngine(None, lambda options: (False, "model2vec not installed"))
-        got, err = self._route(_validate_routing({}), fake)
-        want = plan_route(_catalog(), "create a github issue", None, {"engine": {"name": "fuzzy"}}, None)
+        got, err = self._route(_validate_routing({"assist": True}), fake)
+        want = plan_route(_catalog(), "create a github issue", None, {"assist": True, "engine": {"name": "fuzzy"}}, None)
         self.assertEqual((got, err), (want, ""))
         self.assertNotIn("reason", got)
         self.assertFalse(any("unavailable" in r for c in got["candidates"] for r in c["reasons"]))
+
+    def test_assist_off_never_loads_an_engine_even_when_one_is_configured(self):
+        for routing in ({}, {"engine": {"name": "model2vec"}}, {"assist": False, "engine": {"name": "laya"}}):
+            with self.subTest(routing=routing), mock.patch("warden.engines.get_engine",
+                                                           side_effect=AssertionError("loaded an engine")):
+                got = plan_route(_catalog(), "create a github issue", None, _validate_routing(routing), None)
+                want = plan_route(_catalog(), "create a github issue", None, {"engine": {"name": "fuzzy"}}, None)
+                self.assertEqual(got, want)
+                self.assertNotIn("reason", got)
+
+    def test_assist_must_be_a_bool(self):
+        with self.assertRaisesRegex(ValueError, "routing.assist must be true or false"):
+            _validate_routing({"assist": "yes"})
 
     def test_explicit_model2vec_keeps_its_fallback_reason_and_warning(self):
         fake = FakeEngine(None, lambda options: (False, "no weights"))
@@ -325,7 +338,7 @@ class DefaultEngineTests(unittest.TestCase):
 class RealModelGateTests(unittest.TestCase):
     def test_shovels_all_cases_pick_expected(self):
         cat = CATALOGS["shovels"]
-        routing = _validate_routing({**cat["routing"], "engine": {"name": "model2vec"}})
+        routing = _validate_routing({**cat["routing"], "assist": True, "engine": {"name": "model2vec"}})
         for case in cat["cases"]:
             with self.subTest(task=case["task"]):
                 got = plan_route(cat["entries"], case["task"], None, routing, None)

@@ -36,7 +36,7 @@ class ReadmeEngineTests(unittest.TestCase):
     def test_example_routes_by_import_path(self):
         self.assertIn('"engine": {"name": "my_engine:WordMatch"}', (ROOT / "README.md").read_text())
         cat = CATALOGS["shovels"]
-        routing = _validate_routing({**cat["routing"], "engine": {"name": "my_engine:WordMatch"}})
+        routing = _validate_routing({**cat["routing"], "assist": True, "engine": {"name": "my_engine:WordMatch"}})
         got = plan_route(cat["entries"], "dig a hole in the garden", None, routing, None)
         self.assertNotIn("reason", got)  # it ran, no fuzzy fallback
         self.assertTrue(got["chosen"])
@@ -51,7 +51,7 @@ class ReadmeEngineTests(unittest.TestCase):
         self.assertTrue(engine.summary)
         with self.assertRaises(ValueError):
             save_routing(Registry(path=pathlib.Path(self.tmp, "c.json")),
-                         {"engine": {"name": "my_engine:WordMatch", "colour": "red"}}, check_engine=True)
+                         {"assist": True, "engine": {"name": "my_engine:WordMatch", "colour": "red"}}, check_engine=True)
 
 
 if __name__ == "__main__":

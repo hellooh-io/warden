@@ -31,7 +31,7 @@ class CustomEngineGuardTests(unittest.TestCase):
     def _route(self, name):
         out, err = io.StringIO(), io.StringIO()
         with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
-            routing = _validate_routing({"engine": {"name": name}})
+            routing = _validate_routing({"assist": True, "engine": {"name": name}})
             got = plan_route(_catalog(), "create a github issue", None, routing, None)
         return got, out.getvalue(), err.getvalue()
 
@@ -69,7 +69,7 @@ class CustomEngineGuardTests(unittest.TestCase):
     def test_keyboard_interrupt_still_stops(self):
         engine = mock.Mock(validate=dict, available=mock.Mock(side_effect=KeyboardInterrupt))
         with mock.patch.dict(engines._loaded, {"x:Y": engine}), self.assertRaises(KeyboardInterrupt):
-            plan_route(_catalog(), "issue", None, {"engine": {"name": "x:Y"}}, None)
+            plan_route(_catalog(), "issue", None, {"assist": True, "engine": {"name": "x:Y"}}, None)
 
 
 class EngineLifecycleTests(unittest.TestCase):
@@ -83,7 +83,7 @@ class EngineLifecycleTests(unittest.TestCase):
         a, b = mock.Mock(validate=dict, available=lambda o: (True, "ok"), rank=lambda t, e, o: []), mock.Mock()
         b.configure_mock(validate=dict, available=lambda o: (True, "ok"), rank=lambda t, e, o: [])
         engines._loaded.update({"x:A": a, "x:B": b})
-        route = lambda name: plan_route(_catalog(), "issue", None, {"engine": {"name": name}}, None)
+        route = lambda name: plan_route(_catalog(), "issue", None, {"assist": True, "engine": {"name": name}}, None)
         route("x:A"); route("x:A")
         a.close.assert_not_called()
         route("x:B"); route("x:B")
@@ -104,7 +104,7 @@ class EngineLifecycleTests(unittest.TestCase):
                     "    def rank(self, t, e, o): return Decision([(SCORE, x) for x in e])\n")
             src.write_text("SCORE = 0.25\n" + body)
             with mock.patch.object(sys, "path", [tmp] + sys.path), mock.patch.object(sys, "dont_write_bytecode", True):
-                route = lambda: plan_route(_catalog(), "issue", None, {"engine": {"name": "live_engine:E"}}, None)
+                route = lambda: plan_route(_catalog(), "issue", None, {"assist": True, "engine": {"name": "live_engine:E"}}, None)
                 self.assertEqual(route()["chosen"]["score"], 0.25)
                 first = engines._loaded["live_engine:E"]
                 self.assertEqual(route()["chosen"]["score"], 0.25)
@@ -129,9 +129,9 @@ class AdminRestrictionTests(unittest.TestCase):
             cfg.write_text(json.dumps({"mcp_servers": {}, "skill_dirs": []}))
             with mock.patch.dict("os.environ", {"WARDEN_CONFIG": str(cfg), "WARDEN_HOME": tmp}):
                 with self.assertRaisesRegex(ValueError, "only built-in engine names"):
-                    asyncio.run(server.admin("set_routing", {"engine": {"name": "tests.fixtures.odd_engines:Noisy"}}))
+                    asyncio.run(server.admin("set_routing", {"assist": True, "engine": {"name": "tests.fixtures.odd_engines:Noisy"}}))
                 self.assertNotIn("engine", json.loads(cfg.read_text()).get("routing", {}))
-                got = asyncio.run(server.admin("set_routing", {"engine": {"name": "delegate"}}))
+                got = asyncio.run(server.admin("set_routing", {"assist": True, "engine": {"name": "delegate"}}))
                 self.assertEqual(got["engine"]["name"], "delegate")
 
     def test_set_routing_replaces_a_broken_stored_engine_and_takes_null_routing(self):
@@ -139,15 +139,15 @@ class AdminRestrictionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             cfg = pathlib.Path(tmp, "config.json")
             with mock.patch.dict("os.environ", {"WARDEN_CONFIG": str(cfg), "WARDEN_HOME": tmp}):
-                cfg.write_text(json.dumps({"routing": {"mode": "ask", "engine": {"name": "model2vec", "top_k": 999}}}))
+                cfg.write_text(json.dumps({"routing": {"mode": "ask", "assist": True, "engine": {"name": "model2vec", "top_k": 999}}}))
                 with self.assertRaisesRegex(ValueError, "top_k.*warden engine use fuzzy"):
                     asyncio.run(server.admin("get_routing"))  # hand-edited structure still fails loudly
-                got = asyncio.run(server.admin("set_routing", {"engine": {"name": "laya"}}))
+                got = asyncio.run(server.admin("set_routing", {"assist": True, "engine": {"name": "laya"}}))
                 self.assertEqual((got["mode"], got["engine"], got["dropped"]), ("ask", {"name": "laya"}, ["top_k"]))
                 with self.assertRaisesRegex(ValueError, "unknown key.*warden engine use fuzzy"):
-                    asyncio.run(server.admin("set_routing", {"engine": {"name": "laya", "floor": 1}}))
+                    asyncio.run(server.admin("set_routing", {"assist": True, "engine": {"name": "laya", "floor": 1}}))
                 cfg.write_text(json.dumps({"routing": None}))
-                got = asyncio.run(server.admin("set_routing", {"engine": {"name": "delegate"}}))
+                got = asyncio.run(server.admin("set_routing", {"assist": True, "engine": {"name": "delegate"}}))
                 self.assertEqual(got["engine"], {"name": "delegate"})
 
 

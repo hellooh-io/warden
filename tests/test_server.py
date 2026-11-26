@@ -195,6 +195,14 @@ class ServerToolTests(unittest.TestCase):
         self.assertEqual(got6, {"name": "fuzzy"})
         self.assertNotIn("engine", asyncio.run(server.admin("set_routing", {"engine": None})))
 
+    def test_admin_set_routing_switches_assist(self):
+        server = self.server
+        self.assertNotIn("assist", asyncio.run(server.admin("get_routing")))  # off by default
+        self.assertIs(asyncio.run(server.admin("set_routing", {"assist": True}))["assist"], True)
+        with self.assertRaisesRegex(ValueError, "routing.assist"):
+            asyncio.run(server.admin("set_routing", {"assist": "on"}))
+        self.assertIs(asyncio.run(server.admin("set_routing", {"assist": False}))["assist"], False)
+
     # -- admin: set_auto_start (persists, restart-gated, no live rebuild) --- #
     def test_admin_set_auto_start_persists_and_notes_restart(self):
         server = self.server

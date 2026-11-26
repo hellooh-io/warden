@@ -116,6 +116,10 @@ def _validate_routing(routing) -> dict:
         "exclude": list(routing.get("exclude", [])),
         "rules": norm_rules,
     }
+    if "assist" in routing:  # absent stays absent: assisted picking is off by default
+        if not isinstance(routing["assist"], bool):
+            raise ValueError("routing.assist must be true or false")
+        out["assist"] = routing["assist"]
     if "engine" in routing:  # absent stays absent (fuzzy), so the block is unchanged from before
         out["engine"] = _validate_engine(routing["engine"])
     if "descriptions" in routing:  # absent stays absent, like engine
@@ -259,6 +263,8 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
     block = routing.get("engine")
     implicit = block is None  # no routing.engine: the default engine, else fuzzy without a word
     block = {"name": DEFAULT_ENGINE} if implicit else block
+    if not routing.get("assist"):  # beta assisted picking is off: lexical only, no engine is loaded
+        block = {"name": "fuzzy"}
     engines.activate(block.get("name"))  # a switch frees the previous engine
     if block.get("name") != "fuzzy":  # fuzzy is the lexical path below
         result, fallback, warn_key = _engine_route(

@@ -195,7 +195,7 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
                              "runs code from config, so set it with `warden engine use` or the config file")
         stored = reg.routing.pop("engine", None) if "engine" in params else None  # replaced, never validated as stored
         block = _routing.load_routing(reg)
-        for key in ("mode", "priority_order", "exclude", "rules", "descriptions"):
+        for key in ("mode", "assist", "priority_order", "exclude", "rules", "descriptions"):
             if key in params:
                 block[key] = params[key]
         dropped = []
