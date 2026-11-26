@@ -17,6 +17,8 @@ names, and it returns text and warnings.
 """
 from typing import Any
 
+from .visibility import resolve_names
+
 # A cap on the appended auto_start text. Past this, warden truncates and warns,
 # so one large Skill cannot flood the context by mistake.
 MAX_CHARS = 12000
@@ -26,11 +28,10 @@ def collect_auto_start(skills: list[dict[str, Any]], names: list[str]):
     """Return the wanted Skills in `names` order, plus the names that no Skill provides.
 
     A name with no matching Skill goes into `missing` so the caller can warn.
+    A name may be `plugin:name`; a bare name with several matches takes the first.
     """
-    by_name = {s["name"]: s for s in skills}
-    chosen = [by_name[n] for n in names if n in by_name]
-    missing = [n for n in names if n not in by_name]
-    return chosen, missing
+    found, missing, _ambiguous = resolve_names(skills, names)
+    return list(found.values()), missing
 
 
 def render_block(skills: list[dict[str, Any]]) -> str:

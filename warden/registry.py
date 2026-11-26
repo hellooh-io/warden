@@ -1,5 +1,5 @@
-"""Durable warden registry (mcp_servers + skill_dirs + migrations)."""
-import json, pathlib
+"""Durable warden registry (mcp_servers + skill_dirs + migrations), plus hooks.json beside it."""
+import json, pathlib, sys
 from dataclasses import dataclass, field
 from typing import Any
 from .config import writable_config_path
@@ -14,23 +14,61 @@ class Registry:
     # Names of Skills that load at every session start (opt-in), instead of only
     # on demand through `search`. See warden/autostart.py.
     auto_start: list[str] = field(default_factory=list)
+    # Workflow name -> child skill names; children are hidden from search and route
+    # (warden/visibility.py). Never validated on load: a bad block must not lock out the fix.
+    workflows: dict = field(default_factory=dict)
+    # Plugins whose skills warden registered while the plugin stays enabled in Claude Code.
+    skills_only_plugins: list[str] = field(default_factory=list)
 
 def load_registry(path=None) -> Registry:
     p = writable_config_path() if path is None else pathlib.Path(path)
     if not p.exists():
         return Registry(path=p)
     d = json.loads(p.read_text(encoding="utf-8"))
-    return Registry(d.get("mcp_servers", {}), d.get("skill_dirs", []),
-                    d.get("migrations", []), p, d.get("routing") or {},  # "routing": null reads as none
-                    d.get("auto_start", []))
+    return Registry(mcp_servers=d.get("mcp_servers", {}), skill_dirs=d.get("skill_dirs", []),
+                    migrations=d.get("migrations", []), path=p,
+                    routing=d.get("routing") or {},  # "routing": null reads as none
+                    auto_start=d.get("auto_start", []),
+                    workflows=d.get("workflows") if d.get("workflows") is not None else {},
+                    skills_only_plugins=d.get("skills_only_plugins", []))
 
 def save_registry(reg: Registry) -> None:
     reg.path.parent.mkdir(parents=True, exist_ok=True)
     reg.path.write_text(json.dumps(
         {"mcp_servers": reg.mcp_servers, "skill_dirs": reg.skill_dirs,
          "migrations": reg.migrations, "routing": reg.routing,
-         "auto_start": reg.auto_start},
+         "auto_start": reg.auto_start, "workflows": reg.workflows,
+         "skills_only_plugins": reg.skills_only_plugins},
         indent=2), encoding="utf-8")
+
+# --------------------------------------------------------------------------- #
+# hooks.json: written only by warden. "hooks" holds the hooks captured from fully
+# migrated plugins; "written" holds the exact copies warden last put in
+# ~/.claude/settings.json, so the next sync removes exactly those (warden/hooks.py).
+# --------------------------------------------------------------------------- #
+def hooks_path(reg) -> pathlib.Path:
+    return reg.path.parent / "hooks.json"
+
+def load_hooks(reg) -> dict:
+    p = hooks_path(reg)
+    empty = {"hooks": [], "written": []}
+    if not p.exists():
+        return empty
+    try:
+        d = json.loads(p.read_text(encoding="utf-8"))
+        if not (isinstance(d, dict) and isinstance(d.get("hooks", []), list)
+                and isinstance(d.get("written", []), list)):
+            raise ValueError("not an object of hooks/written lists")
+    except ValueError as exc:  # JSONDecodeError is a ValueError
+        print(f"warden: {p} is malformed ({exc}); reading it as no managed hooks.", file=sys.stderr)
+        return empty
+    return {"hooks": list(d.get("hooks", [])), "written": list(d.get("written", []))}
+
+def save_hooks(reg, store: dict) -> None:
+    p = hooks_path(reg)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"hooks": store.get("hooks", []), "written": store.get("written", [])},
+                            indent=2), encoding="utf-8")
 
 def add_mcp_server(reg, name, command, args=None, env=None) -> bool:
     if name in reg.mcp_servers:
@@ -74,4 +112,5 @@ def set_auto_start(reg, name, enabled=True) -> bool:
 def summary(reg) -> dict[str, Any]:
     return {"mcp_servers": sorted(reg.mcp_servers), "skill_dirs": list(reg.skill_dirs),
             "migrations": [m.get("id") for m in reg.migrations],
-            "auto_start": list(reg.auto_start)}
+            "auto_start": list(reg.auto_start),
+            "workflows": reg.workflows, "skills_only_plugins": list(reg.skills_only_plugins)}

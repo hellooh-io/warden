@@ -1,7 +1,10 @@
 import pathlib, sys, tempfile, unittest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 from warden.registry import (Registry, load_registry, save_registry,
-    add_mcp_server, add_skill_dir, remove, summary, set_auto_start)
+    add_mcp_server, add_skill_dir, remove, summary, set_auto_start,
+    hooks_path, load_hooks, save_hooks)
+import io, json
+from unittest import mock
 
 class RegistryTests(unittest.TestCase):
     def _reg(self, tmp):
@@ -59,3 +62,33 @@ class RegistryTests(unittest.TestCase):
             reg2 = load_registry(reg.path)
             self.assertEqual(reg2.auto_start, ["ponytail"])
             self.assertEqual(summary(reg2)["auto_start"], ["ponytail"])
+
+    def test_workflows_and_skills_only_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = self._reg(tmp)
+            reg.workflows = {"deploy": ["build", "ship"]}
+            reg.skills_only_plugins = ["p@m"]
+            save_registry(reg)
+            reg2 = load_registry(reg.path)
+            self.assertEqual((reg2.workflows, reg2.skills_only_plugins), ({"deploy": ["build", "ship"]}, ["p@m"]))
+            self.assertEqual(summary(reg2)["workflows"], {"deploy": ["build", "ship"]})
+
+    def test_bad_workflows_block_still_loads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = pathlib.Path(tmp) / "config.json"
+            p.write_text(json.dumps({"workflows": {"a": ["b"], "b": ["a"]}, "skill_dirs": ["/x"]}))
+            reg = load_registry(p)
+            self.assertEqual((reg.workflows, reg.skill_dirs), ({"a": ["b"], "b": ["a"]}, ["/x"]))
+
+    def test_hooks_roundtrip_and_malformed_reads_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = self._reg(tmp)
+            self.assertEqual(load_hooks(reg), {"hooks": [], "written": []})
+            store = {"hooks": [{"plugin": "p@m", "event": "SessionStart", "matcher": None,
+                                "plugin_root": "/r", "hook": {"type": "command", "command": "x"}}], "written": []}
+            save_hooks(reg, store)
+            self.assertEqual(load_hooks(reg), store)
+            hooks_path(reg).write_text("{not json")
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                self.assertEqual(load_hooks(reg), {"hooks": [], "written": []})
+            self.assertIn("malformed", err.getvalue())
