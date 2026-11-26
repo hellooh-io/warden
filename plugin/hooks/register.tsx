@@ -26,7 +26,8 @@ type Run = (args: string[]) => Promise<{ ok: boolean; out: string }>
 
 /** The places a row offers: hidden only for a skill already behind warden. */
 export function placesFor(item: WardenItem): WardenPlace[] {
-  if (item.kind === 'skill' && item.plugin && item.state === 'native') return ['native']
+  // A plugin's skills move with the plugin: only Warden and Hidden switch here once it is behind warden.
+  if (item.kind === 'skill' && item.plugin) return item.state === 'native' ? ['native'] : ['warden', 'hidden']
   return item.kind === 'skill' && item.state !== 'native' ? ['native', 'warden', 'hidden'] : ['native', 'warden']
 }
 
@@ -34,7 +35,7 @@ export function placesFor(item: WardenItem): WardenPlace[] {
 export function planMove(item: WardenItem, to: WardenPlace): string[][] | string {
   if (item.state === to) return []
   if (to === 'off') return 'warden does not switch plugins off; use /plugin disable'
-  if (item.kind === 'skill' && item.plugin && item.state === 'native')
+  if (item.kind === 'skill' && item.plugin && (item.state === 'native' || to === 'native'))
     return `a plugin's skills move with it: move ${item.plugin} on the Plugins tab`
   if (item.state === 'native' || item.state === 'off') {
     if (item.kind === 'plugin' && item.state === 'off') return `${item.name} is disabled; enable it first`
@@ -51,8 +52,10 @@ export function planMove(item: WardenItem, to: WardenPlace): string[][] | string
   return [[to === 'hidden' ? 'hide' : 'unhide', item.ref]]
 }
 
+// One cache for every plugin's $.warden, so a move from a host tab shows in warden's pane too.
+let cache: WardenStatus | null = null
+
 function makeWarden(run: Run): Warden {
-  let cache: WardenStatus | null = null
   const status: Warden['status'] = async ({ refresh }) => {
     if (cache && !refresh) return cache
     const r = await run(['status'])
@@ -82,6 +85,14 @@ function makeWarden(run: Run): Warden {
       if (!item) return { ok: false, message: `warden does not list ${kind} ${name}` }
       const native = to === 'native' || item.state === 'native'
       const note = native && item.kind !== 'skill' ? '; run /reload-plugins or restart Claude Code to apply' : ''
+      if (to === 'native' && item.migration) {
+        // restore undoes the whole migration: say what else goes back with it.
+        const others = (await status({})).items.filter(i => i !== item && i.kind !== 'skill' && i.migration === item.migration)
+        if (others.length) {
+          const r = await apply(planMove(item, to), '')
+          return r.ok ? { ok: true, message: `${name} and ${others.map(o => o.name).join(', ')} (one migration): Native${note}` } : r
+        }
+      }
       return apply(planMove(item, to), `${name}: ${PLACE_LABEL[to]}${note}`)
     },
     autoStart: async ({ ref, on }) =>

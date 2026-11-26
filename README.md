@@ -652,15 +652,26 @@ shows warden as one of its tabs through it, without its own copy of the logic:
 
 A host follows four rules:
 
-1. List `warden` under `dependencies` in its `plugin.json` for the types, or
-   check for `$.warden` before drawing the tab, so the host still loads where
-   warden is not installed.
-2. Read `$.warden.status({})` while drawing the tab.
+1. Do not list `warden` under `dependencies`, so the host still loads where
+   warden is not installed. Where it is not loaded, `$.warden` is absent and a
+   call on it throws, and reading `$.warden` as a value fails
+   `claude plugin validate`. So always call through a catch, and show the tab
+   only when the listing is not null:
+   `const status = await Promise.resolve().then(() => $.warden.status({})).catch(() => null)`.
+   For the types, declare the slice of `Warden` the host calls on
+   `EngineInterface` in its own module.
+2. Read the listing that way while drawing the tab. It is cached, and every
+   plugin's `$.warden` shares the cache, so a redraw runs nothing.
 3. Call `move` and `autoStart` from the host's own button handlers (a button
    belongs to the plugin that draws it), show the `message`, then change one of
    the host's own state values so the tab draws again.
-4. Draw the three places in the order Native, Warden, Hidden, and offer Hidden
-   only for a skill already behind warden, as the warden pane does.
+4. Draw the three places in the order Native, Warden, Hidden. Offer Hidden only
+   for a skill already behind warden, and for a plugin's skill only Warden and
+   Hidden (it moves to native with its plugin), as the warden pane does. A host
+   that must keep some plugins on (its own, say) shows only Native for those.
+5. Moving an item back to native restores the migration that moved it, which
+   also brings back everything else in that run (`warden import` moves many at
+   once); `move` names them in its message.
 
 ## Always-on Skills (auto_start)
 

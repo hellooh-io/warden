@@ -1,6 +1,7 @@
-// The warden integration contract. A host mod that shows warden as a tab lists `warden` under
-// `dependencies` (or feature-detects `$.warden`), reads `$.warden.status()` while drawing, and
-// calls `$.warden.move()` / `$.warden.autoStart()` from its own button handlers.
+// The warden integration contract. A host mod that shows warden as a tab calls
+// `Promise.resolve().then(() => $.warden.status({})).catch(() => null)` while drawing and shows the
+// tab only when that is not null (where warden is not loaded the call throws), and calls
+// `$.warden.move()` / `$.warden.autoStart()` the same way from its own button handlers.
 
 /** Where an item is exposed. `off`: an installed plugin that is disabled and not behind warden. */
 export type WardenPlace = 'native' | 'warden' | 'hidden' | 'off'
