@@ -36,6 +36,12 @@ def _echo_conf():
     return {"command": sys.executable, "args": [str(FIXTURES / "echo_server.py")], "env": {}}
 
 
+from tests.fixtures.fake_engine import fuzzy_default
+
+_lexical = fuzzy_default()
+setUpModule, tearDownModule = _lexical.start, _lexical.stop  # route() here is the lexical path
+
+
 @unittest.skipUnless(HAVE_MCP, "requires the `mcp` package")
 class ServerToolTests(unittest.TestCase):
     def setUp(self):

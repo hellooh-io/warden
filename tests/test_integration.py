@@ -108,7 +108,8 @@ class SmartRouterIntegrationTests(unittest.TestCase):
                 }},
                 "skill_dirs": [str(FIXTURES / "skills")],
                 "routing": {"mode": "auto", "priority_order": [],
-                            "exclude": [], "rules": []},
+                            "exclude": [], "rules": [],
+                            "engine": {"name": "fuzzy"}},  # the lexical path, whatever is installed
             }))
             env = dict(os.environ)
             env["WARDEN_CONFIG"] = str(cfg)

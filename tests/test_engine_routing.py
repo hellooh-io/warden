@@ -13,7 +13,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.test_routing import _catalog
-from tests.fixtures.fake_engine import FakeEngine, patch_engines
+from tests.fixtures.fake_engine import FakeEngine, fuzzy_default, patch_engines
 from warden.engines import Decision, model2vec
 from warden.routing import _validate_routing, plan_route, render_route
 
@@ -155,9 +155,10 @@ class EngineRouteTests(unittest.TestCase):
 
 class FallbackTests(unittest.TestCase):
     def setUp(self):
-        patch = mock.patch("warden.routing._warned", set())  # warn-once is per process; each test starts fresh
-        patch.start()
-        self.addCleanup(patch.stop)
+        # warn-once is per process, so each test starts fresh; absent config is the lexical baseline here.
+        for patch in (mock.patch("warden.routing._warned", set()), fuzzy_default()):
+            patch.start()
+            self.addCleanup(patch.stop)
 
     def _lexical(self, routing):
         with mock.patch("sys.stderr", new_callable=io.StringIO):  # the once-per-process fallback warning
@@ -284,6 +285,40 @@ class FallbackTests(unittest.TestCase):
             self._lexical(_routing({"model": "m", "revision": "r"}))
             self._lexical(_routing())
         self.assertEqual(calls, [{"model": "m", "revision": "r"}, {}])
+
+
+class DefaultEngineTests(unittest.TestCase):
+    """No routing.engine: model2vec when it can run, else fuzzy without a word."""
+
+    def setUp(self):
+        patch = mock.patch("warden.routing._warned", set())
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def _route(self, routing, fake):
+        with patch_engines({"model2vec": fake}), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            got = plan_route(_catalog(), "create a github issue", None, routing, None)
+        return got, err.getvalue()
+
+    def test_absent_block_uses_model2vec_when_available(self):
+        got, err = self._route(_validate_routing({}), _backend({"get_weather": 0.9, "create_issue": 0.1})["model2vec"])
+        self.assertEqual(got["chosen"]["name"], "get_weather")
+        self.assertEqual(got["chosen"]["reasons"], ["model2vec 0.90"])
+        self.assertEqual(err, "")
+
+    def test_absent_block_falls_back_to_fuzzy_silently(self):
+        fake = FakeEngine(None, lambda options: (False, "model2vec not installed"))
+        got, err = self._route(_validate_routing({}), fake)
+        want = plan_route(_catalog(), "create a github issue", None, {"engine": {"name": "fuzzy"}}, None)
+        self.assertEqual((got, err), (want, ""))
+        self.assertNotIn("reason", got)
+        self.assertFalse(any("unavailable" in r for c in got["candidates"] for r in c["reasons"]))
+
+    def test_explicit_model2vec_keeps_its_fallback_reason_and_warning(self):
+        fake = FakeEngine(None, lambda options: (False, "no weights"))
+        got, err = self._route(_routing(), fake)
+        self.assertEqual(got["reason"], "engine model2vec unavailable: no weights; fuzzy fallback")
+        self.assertEqual(err, "warden: engine model2vec unavailable: no weights; fuzzy fallback\n")
 
 
 @unittest.skipUnless(HAVE_M2V, "requires model2vec and the pinned weights in the local cache")

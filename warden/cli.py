@@ -286,10 +286,15 @@ def _run_engine(args, reg) -> int:
     block = load_routing(reg)
     configured = block.get("engine")
     if sub == "list":
-        active = configured["name"] if configured else "fuzzy"
-        for name in _engine_names(configured):
-            engine, ok, why = _probe(name, configured)
-            mark = " (active)" if name == active else ""
+        from .routing import DEFAULT_ENGINE
+        rows = [(name, *_probe(name, configured)) for name in _engine_names(configured)]
+        if configured:
+            active = configured["name"]
+        else:  # no routing.engine: the default when it can run, else fuzzy
+            active = DEFAULT_ENGINE if any(n == DEFAULT_ENGINE and ok for n, _, ok, _ in rows) else "fuzzy"
+        for name, engine, ok, why in rows:
+            tags = [t for t, on in (("default", name == DEFAULT_ENGINE), ("active", name == active)) if on]
+            mark = f" ({', '.join(tags)})" if tags else ""
             print(f"{name}{mark}: {'available' if ok else 'unavailable: ' + why}")
             if engine is not None:
                 print(f"    {getattr(engine, 'summary', '')}")
@@ -311,7 +316,9 @@ def _run_engine(args, reg) -> int:
         if dropped:
             print(f"note: dropped stored engine key(s): {', '.join(dropped)}", file=sys.stderr)
         print(f"engine: {json.dumps(reg.routing['engine'])}")
-        _, ok, why = _probe(args.name, reg.routing["engine"])
+        engine, ok, why = _probe(args.name, reg.routing["engine"])
+        if str(getattr(engine, "summary", "")).startswith("experimental:"):
+            print(f"note: {args.name} is experimental and not recommended; see warden engine list", file=sys.stderr)
         if not ok:
             print(f"note: engine {args.name} unavailable: {why}; route() will fall back to fuzzy",
                   file=sys.stderr)
@@ -358,10 +365,9 @@ def _run_eval(args, configured) -> int:
 
     results = {}
     for name in ["fuzzy"] + names:
-        routing_engine = None if name == "fuzzy" else _block_for(configured, name)  # fuzzy: the absent block
         got = {}
         for cat_name, cat in fixture.CATALOGS.items():
-            routing = dict(cat["routing"], **({"engine": routing_engine} if routing_engine else {}))
+            routing = dict(cat["routing"], engine=_block_for(configured, name))  # fuzzy: forced, not the default
             for i, case in enumerate(cat["cases"]):
                 got[cat_name, i] = plan_route(cat["entries"], case["task"], None, routing, None)
         if any("delegate" in r for r in got.values()):  # an engine that hands the pick to the agent

@@ -53,7 +53,7 @@ class DelegateTests(unittest.TestCase):
 
     def test_ranked_first_then_padding(self):
         got = _route("dig a hole")
-        lexical = plan_route(SHOVELS, "dig a hole", None, _validate_routing({}), None)
+        lexical = plan_route(SHOVELS, "dig a hole", None, {"engine": {"name": "fuzzy"}}, None)
         n = len(lexical["candidates"])
         self.assertEqual({c["name"] for c in got["candidates"][:n]}, {c["name"] for c in lexical["candidates"]})
         self.assertEqual([c["reasons"][0] for c in got["candidates"]],

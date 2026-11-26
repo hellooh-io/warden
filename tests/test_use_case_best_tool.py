@@ -26,6 +26,12 @@ CASES = [
 ]
 
 
+from tests.fixtures.fake_engine import fuzzy_default
+
+_lexical = fuzzy_default()
+setUpModule, tearDownModule = _lexical.start, _lexical.stop  # these test the lexical path
+
+
 class BestToolForTheJobTests(unittest.TestCase):
     def test_route_picks_the_tool_for_the_stated_job(self):
         for task, expected in CASES:

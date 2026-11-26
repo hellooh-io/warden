@@ -8,8 +8,9 @@ this goal. This document changes over time. Open an issue to propose a change.
 
 - Unreleased — swappable decision engines. The part of `route` that ranks
   the catalog is a decision engine, set with one key, `routing.engine`
-  (`warden engine list|use|download|eval`). Unset, it is `fuzzy`, the
-  word-overlap scorer, and `route` behaves as before.
+  (`warden engine list|use|download|eval`). Unset, it is model2vec when it
+  can run, else `fuzzy`, the word-overlap scorer, silently, so a bare install
+  routes as before.
   - Done: the engine contract in `warden/engines` and custom engines by
     import path (`"name": "pkg.module:factory"`), with a README example that
     a test runs.
@@ -17,7 +18,7 @@ this goal. This document changes over time. Open an issue to propose a change.
     near-tie preference, and server-qualified names (`server/name`) in
     routing lists. Measured 8/8 shovels and 5/8 web search, against fuzzy's
     3/8 and 2/8.
-  - Done, not recommended: the laya engine (`warden[laya]`) on laya's
+  - Done, experimental and not recommended: the laya engine (`warden[laya]`) on laya's
     default vega engine (`vega-U` with the Qwen3.5-0.8B reader, about 1.84 GB
     plus torch, both pinned). It routes on vega's calibrated `route`: review,
     and so `chosen: null`, when it abstains at laya's default 10% risk or its

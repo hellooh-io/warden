@@ -23,6 +23,12 @@ class FakeEngine:
         return self._rank(task, entries, options)
 
 
+def fuzzy_default():
+    """A patch making fuzzy the engine for an absent routing.engine, for tests of the lexical path
+    that must not change when model2vec happens to be installed."""
+    return mock.patch("warden.routing.DEFAULT_ENGINE", "fuzzy")
+
+
 @contextlib.contextmanager
 def patch_engines(fakes, clear=False):
     """``fakes``: name -> FakeEngine. ``clear``: these (and fuzzy) are the only engines."""

@@ -106,7 +106,7 @@ def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> t
 
 
 class Model2Vec:
-    summary = "Static embeddings (potion-base-32M): matches meaning, not just shared words; fast on CPU."
+    summary = "Static embeddings (potion-base-32M): matches meaning, not just shared words; fast on CPU. The default."
 
     def validate(self, options: dict[str, Any]) -> dict[str, Any]:
         return check_pin(options)

@@ -23,6 +23,7 @@ DEFAULT_ROUTING = {"mode": "auto", "priority_order": [], "exclude": [], "rules":
 # routing.engine keys routing reads, with their defaults applied at use time (never stored);
 # every other key (beside name) is the engine's own option.
 ENGINE_DEFAULTS = {"tie_window": 0.05, "top_k": 5}
+DEFAULT_ENGINE = "model2vec"  # what route() uses with no routing.engine, when it can run
 DELEGATE_TOP_K = 20  # top_k's default for any engine that returns a delegate instruction: a subagent reads more
 RECOVER = "to go back to the default, run `warden engine use fuzzy`"
 
@@ -256,20 +257,22 @@ def plan_route(catalog, task, context, routing, mode) -> dict:
 
     fallback = msg = None
     block = routing.get("engine")
-    engines.activate(block.get("name") if block else "fuzzy")  # a switch frees the previous engine
-    if block is not None and block.get("name") != "fuzzy":  # fuzzy is the lexical path below
+    implicit = block is None  # no routing.engine: the default engine, else fuzzy without a word
+    block = {"name": DEFAULT_ENGINE} if implicit else block
+    engines.activate(block.get("name"))  # a switch frees the previous engine
+    if block.get("name") != "fuzzy":  # fuzzy is the lexical path below
         result, fallback, warn_key = _engine_route(
             catalog, task, block, excluded, prefer_names, priority_order, resolved_mode)
         if result is not None:
             return result
-        if fallback:
+        if fallback and not implicit:  # a default that cannot run is silent: a bare install stays fuzzy
             msg = f"engine {block.get('name')} unavailable: {fallback}; fuzzy fallback"
-        if fallback and warn_key not in _warned:
-            _warned.add(warn_key)
-            try:
-                print(f"warden: {msg}", file=sys.stderr)
-            except OSError:
-                pass
+            if warn_key not in _warned:
+                _warned.add(warn_key)
+                try:
+                    print(f"warden: {msg}", file=sys.stderr)
+                except OSError:
+                    pass
 
     candidates = []
     for entry in catalog:

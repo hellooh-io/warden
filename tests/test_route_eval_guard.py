@@ -13,6 +13,12 @@ from tests.fixtures.route_eval import CATALOGS, qualified
 from warden.routing import DEFAULT_ROUTING, plan_route
 
 
+from tests.fixtures.fake_engine import fuzzy_default
+
+_lexical = fuzzy_default()
+setUpModule, tearDownModule = _lexical.start, _lexical.stop  # these test the lexical path
+
+
 class RouteEvalGuardTests(unittest.TestCase):
     def test_labels_match_lexical_routing(self):
         for catalog_name, catalog in CATALOGS.items():

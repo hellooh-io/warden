@@ -409,7 +409,11 @@ class EngineCliTests(unittest.TestCase):
             rc, out, _ = self._run(["engine", "list"])
         self.assertEqual(rc, 0)
         self.assertIn("fuzzy (active): available\n    Word overlap", out)
-        self.assertIn("model2vec: unavailable: no weights here\n    a test engine", out)
+        self.assertIn("model2vec (default): unavailable: no weights here\n    a test engine", out)
+        with _fake_engine(_oracle_rank):
+            _, out, _ = self._run(["engine", "list"])
+        self.assertIn("model2vec (default, active): available", out)
+        self.assertIn("fuzzy: available", out)
 
     def _write_config(self, data):
         cfg = pathlib.Path(self.tmp_env["WARDEN_CONFIG"])
@@ -460,7 +464,13 @@ class EngineCliTests(unittest.TestCase):
         self._write_config({"routing": {"engine": {"name": "model2vec", "floor": 1}}})
         rc, out, _ = self._run(["engine", "list"])
         self.assertEqual(rc, 0)
-        self.assertIn("model2vec (active): unavailable: ValueError: unknown key(s): floor", out)
+        self.assertIn("model2vec (default, active): unavailable: ValueError: unknown key(s): floor", out)
+
+    def test_engine_use_laya_notes_it_is_experimental(self):
+        _, _, err = self._run(["engine", "use", "laya"])
+        self.assertIn("note: laya is experimental and not recommended", err)
+        _, _, err = self._run(["engine", "use", "model2vec"])
+        self.assertNotIn("experimental", err)
 
     def test_engine_use_delegate_takes_top_k_only(self):
         rc, out, _ = self._run(["engine", "use", "delegate", "--top-k", "30"])

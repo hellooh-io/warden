@@ -106,7 +106,7 @@ def _what(model: str, revision: str) -> str:
 
 
 class Laya:
-    summary = "laya's vega engine (Qwen3.5-0.8B reader): a calibrated pick that abstains when unsure; heavy."
+    summary = "experimental: laya's vega engine (Qwen3.5-0.8B reader), a calibrated pick that abstains when unsure; heavy."
 
     def validate(self, options: dict[str, Any]) -> dict[str, Any]:
         return check_pin(options)

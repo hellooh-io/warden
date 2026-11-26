@@ -38,6 +38,12 @@ def _routing(**overrides):
     return block
 
 
+from tests.fixtures.fake_engine import fuzzy_default
+
+_lexical = fuzzy_default()
+setUpModule, tearDownModule = _lexical.start, _lexical.stop  # these test the lexical path
+
+
 class RoutingConfigTests(unittest.TestCase):
     def test_defaults_fill_when_absent(self):
         with tempfile.TemporaryDirectory() as tmp:

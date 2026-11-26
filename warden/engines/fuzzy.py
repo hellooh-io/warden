@@ -8,7 +8,7 @@ from typing import Any
 
 
 class Fuzzy:
-    summary = "Word overlap with names and descriptions: no install, instant, needs shared words."
+    summary = "Word overlap with names and descriptions: no install, instant, needs shared words. Used when model2vec cannot run."
 
     def validate(self, options: dict[str, Any]) -> dict[str, Any]:
         if options:

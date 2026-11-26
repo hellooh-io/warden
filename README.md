@@ -288,14 +288,20 @@ The decision engine is the part of `route` that ranks the catalog for a task.
 warden has four built in, and you can add your own. Set one with a single
 config key, `routing.engine`, or with the CLI:
 
+model2vec is the recommended default. Install it and fetch its weights, and
+`route` uses it with no config at all:
+
 ```bash
-warden engine list               # each engine, whether it can run here, and why you would pick it
-warden engine use model2vec      # writes routing.engine, prints the block
-warden routing show
+pip install 'warden[semantic]'
+warden engine download model2vec
+warden engine list               # each engine, whether it can run here, which is default and active
 ```
 
-With no `routing.engine`, warden uses `fuzzy`, and `route` behaves exactly as
-it did before engines existed.
+With no `routing.engine`, `route` uses model2vec when it can run. Without the
+extra or the weights it uses `fuzzy` silently, with no fallback reason or
+warning, so a bare install routes exactly as before engines existed. Set
+`routing.engine` (for example `warden engine use fuzzy` to force word overlap)
+to choose another engine; an engine you name explicitly reports its fallback.
 
 Every engine gets the same treatment from routing. `exclude` and
 `descriptions` apply before the engine sees the catalog. The engine only
@@ -310,15 +316,16 @@ each, under their locked routing config. These are the numbers each engine got:
 | --- | --- | --- |
 | `fuzzy` | 3/8 | 2/8 |
 | `model2vec` (`potion-base-32M`) | 8/8 | 5/8 |
-| `laya` (vega engine, zero-shot) | 4/8 (4 abstain) | 0/8 (7 abstain) |
+| `laya` (experimental, not recommended) | 4/8 (4 abstain) | 0/8 (7 abstain) |
 
 An abstain is not a pass. `delegate` has no number: the pick is made by your
 agent's subagent, not by warden, so the eval skips it.
 
-#### fuzzy (the default)
+#### fuzzy (without model2vec)
 
-Select it when your tasks use the same words as your tool descriptions, or
-when you want nothing extra installed. It scores word overlap between the task
+This is what you get when model2vec is not installed, and what `warden engine
+use fuzzy` forces. Select it when your tasks use the same words as your tool
+descriptions, or when you want nothing extra installed. It scores word overlap between the task
 and each tool's name, description and argument names.
 
 - Costs: nothing to install, no weights, about a millisecond per route.
@@ -327,7 +334,7 @@ and each tool's name, description and argument names.
   use. "putting in some tulip bulbs" shares no words with a gardening trowel, so
   fuzzy finds nothing.
 
-#### model2vec (recommended upgrade)
+#### model2vec (the recommended default)
 
 Select it when fuzzy misses tasks that mean the same thing in other words. It
 embeds the task and each tool with static embeddings and ranks by similarity,
@@ -336,8 +343,9 @@ in the warden process, on CPU.
 ```bash
 pip install -e ".[semantic]"           # from a source checkout
 warden engine download model2vec       # fetches the pinned weights, prints the path to stderr
-warden engine use model2vec
 ```
+
+No `warden engine use` is needed: with no `routing.engine`, it is the default.
 
 - Costs: about 130 MB of weights (`minishlab/potion-base-32M` at
   `1e5a03f8eeb2c98b928fbbd846f22f816360919f`). The `semantic` extra adds
@@ -361,9 +369,11 @@ warden engine use model2vec
   Static embeddings also ignore word order and negation. A low score does not
   mean a wrong pick, so model2vec never abstains.
 
-#### laya (measured, not recommended)
+#### laya (experimental, not recommended)
 
-Select it only to try a calibrated model that would rather abstain than guess.
+laya is experimental: it got 4/8 on shovels and 0/8 on web search. Select it
+only to try a calibrated model that would rather abstain than guess;
+`warden engine use laya` says so on stderr.
 It runs laya's default engine since laya 0.5.0, vega: the `nandakishorm/vega-U`
 engine at `22303fad` (66 MB) reading through the frozen `Qwen/Qwen3.5-0.8B` at
 `2fc06364` (1.77 GB).
