@@ -7,6 +7,7 @@ from warden.cli import run
 from unittest import mock
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.fixtures.fake_engine import patch_engines
+from warden import engines
 from warden.engines import laya, model2vec
 
 class CliTests(unittest.TestCase):
@@ -434,6 +435,15 @@ class EngineCliTests(unittest.TestCase):
         self.assertIn("== web_search ==", out)
         self.assertIn("accuracy model2vec: 8/8", out)
         self.assertIn("accuracy fuzzy: 3/8", out)
+
+    def test_eval_prints_n_a_for_delegate(self):
+        with _fake_backends(_oracle_rank), \
+                mock.patch.dict(engines.BUILTINS, {"delegate": "warden.engines.delegate:Delegate"}):
+            rc, out, _ = self._run(["engine", "eval"])
+        self.assertEqual(rc, 0)
+        self.assertIn("accuracy delegate: n/a (needs an agent)", out)
+        self.assertIn("n/a (needs an agent)", out.splitlines()[2])
+        self.assertNotIn("miss [delegate]", out)
 
     def test_eval_laya_shovel_miss_does_not_fail_gate(self):
         backends = {"model2vec": (_oracle_rank, lambda **kw: (True, "ok")),

@@ -23,6 +23,7 @@ BUILTINS = {
     "fuzzy": "warden.engines.fuzzy:Fuzzy",
     "model2vec": "warden.engines.model2vec:Model2Vec",
     "laya": "warden.engines.laya:Laya",
+    "delegate": "warden.engines.delegate:Delegate",
 }
 
 _loaded: dict[str, Any] = {}  # name -> engine instance, made once per process

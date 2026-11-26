@@ -17,6 +17,11 @@ class AgentFilesTests(unittest.TestCase):
         self.assertIn("It may return `chosen: null`. Then pick one of the candidates, "
                       "if any, or call `search`.", block)
 
+    def test_block_tells_agent_how_to_handle_delegate(self):
+        block = " ".join(A.capability_block().split())
+        self.assertIn("When `route` returns a `delegate` instruction, give the task and the candidates "
+                      "to a small, cheap subagent and call the tool it picks.", block)
+
     def test_readme_copy_matches_block(self):
         readme = pathlib.Path(__file__).resolve().parent.parent / "README.md"
         inner = A.capability_block().split("\n", 1)[1].rsplit("\n", 1)[0]  # drop the markers

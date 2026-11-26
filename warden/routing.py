@@ -347,6 +347,7 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
         ranked = engine.rank(task, [e for e in catalog if not _matches(excluded, e)], options)
         abstain = getattr(ranked, "abstain", None)
         decided = getattr(ranked, "decided", False)  # the engine's order is its decision (laya)
+        delegate = getattr(ranked, "delegate", None)  # the calling agent picks (delegate)
         if not all(math.isfinite(raw) for raw, _ in ranked):
             raise ValueError("engine returned a non-finite score")
         top_k = block.get("top_k", ENGINE_DEFAULTS["top_k"])
@@ -390,7 +391,7 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
 
         single_option = len(candidates) == 1
         # Abstain with one candidate gives single_option true and chosen None.
-        if abstain:  # only an engine's own flag (laya); model2vec never abstains
+        if delegate or abstain:  # an engine's own flag (delegate, laya); model2vec never abstains
             chosen = None
         elif single_option:
             chosen = candidates[0]
@@ -398,8 +399,10 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
             chosen = None
         else:
             chosen = candidates[winner] if candidates else None
-        return {"mode": mode, "single_option": single_option, "chosen": chosen,
-                "candidates": candidates}, None, None
+        out = {"mode": mode, "single_option": single_option, "chosen": chosen, "candidates": candidates}
+        if delegate and candidates:  # nothing to hand over otherwise
+            out["delegate"] = delegate
+        return out, None, None
     except Exception as exc:  # an engine must never break route()
         return None, f"{type(exc).__name__}: {exc}", (name, type(exc).__name__)
 

@@ -352,12 +352,14 @@ def _run_eval(args, configured) -> int:
     fixture = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(fixture)
 
-    ranked = []  # engines that pick a tool here, beside fuzzy
+    ranked, agent_only = [], []  # engines that pick a tool here, beside fuzzy; engines that hand the pick over
     for name in [args.engine] if args.engine else _engine_names(configured):
         if name == "fuzzy":
             continue
         engine, ok, why = _probe(name, _engine_options(configured, name))
-        if ok:
+        if ok and name == "delegate":
+            agent_only.append(name)  # it picks nothing itself
+        elif ok:
             ranked.append(name)
         elif args.engine:
             print(f"engine {name!r} unavailable: {why}", file=sys.stderr); return 2
@@ -368,13 +370,16 @@ def _run_eval(args, configured) -> int:
               "warden engine download model2vec)", file=sys.stderr)
         return 2
 
-    scorers = ["fuzzy"] + ranked
+    scorers = ["fuzzy"] + ranked + agent_only
     gate_missed = False
     for cat_name, cat in fixture.CATALOGS.items():
         rows, passed = [], dict.fromkeys(scorers, 0)
         for case in cat["cases"]:
             cells = []
             for scorer in scorers:
+                if scorer in agent_only:
+                    cells.append(("(needs an agent)", "n/a", None))
+                    continue
                 routing = dict(cat["routing"])
                 if scorer != "fuzzy":  # fuzzy is the absent block, exactly as route() runs it by default
                     routing["engine"] = {"name": scorer, **ENGINE_DEFAULTS, **_engine_options(configured, scorer)}
@@ -402,12 +407,13 @@ def _run_eval(args, configured) -> int:
                   + "  ".join(f"{status if why else status + ' ' + pick:<36}" for pick, status, why in cells).rstrip())
         total = len(cat["cases"])
         for scorer in scorers:
-            print(f"accuracy {scorer}: {passed[scorer]}/{total}")
+            score = "n/a (needs an agent)" if scorer in agent_only else f"{passed[scorer]}/{total}"
+            print(f"accuracy {scorer}: {score}")
         for case, cells in rows:  # shovel misses fail the gate; fallbacks are listed everywhere
             for scorer, (pick, status, why) in zip(scorers, cells):
                 if why:
                     print(f"miss [{scorer}] {case['task']!r}: {why}")
-                elif status != "pass" and cat_name != "shovels":
+                elif status not in ("pass", "n/a") and cat_name != "shovels":
                     print(f"miss [{scorer}] {case['task']!r}: got {pick}, expected {case['expected']}")
         print()
     if gate_missed:

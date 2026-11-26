@@ -509,7 +509,9 @@ that a capability is not available, use warden first:
 1. Call `route` with a short description of the task. Add the current file
    path if you have one. `route` returns the best tool or Skill to use.
    It may return `chosen: null`. Then pick one of the candidates, if
-   any, or call `search`.
+   any, or call `search`. When `route` returns a `delegate`
+   instruction, give the task and the candidates to a small, cheap
+   subagent and call the tool it picks.
 2. Or call `search` to find a capability by keyword.
 3. Then call `call_tool` or `use_skill` on the result.
 ```
