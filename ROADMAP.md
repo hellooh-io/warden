@@ -60,14 +60,17 @@ this goal. This document changes over time. Open an issue to propose a change.
   warden will not break.
   - Workflows: a registry map from a wrapper skill to its children. `search`
     and `route` show only the wrapper. Hidden children still load by name.
-  - Hook router: one `warden hook <Event>` entry in Claude Code settings runs
-    the hooks of each migrated plugin, so disabling a plugin keeps its hooks.
-  - Skills-only plugin migration for plugins that ship commands, agents, or
-    other features that warden cannot carry.
+  - Hook router: one `warden hook <Event>` entry per event in Claude Code
+    settings runs the `command` hooks of each migrated plugin, so disabling a
+    plugin keeps its hooks.
+  - A plugin moves fully only if warden carries all of it (skills and `command`
+    hooks). Plugins with commands, agents, or other features move skills-only
+    or stay native.
   - The `warden import` wizard: migrate per plugin, suggest workflow groups,
     then run cleanup.
   - The `warden cleanup` command: stale entries, duplicates, native leftovers,
-    and old backups.
+    and old backups. Its report also covers the registry check planned for
+    `warden doctor`.
 
 - Add more tests for the edge cases in `migrate` and `restore`. Test a partial
   failure and its rollback. Test mixed selections. Test a second run for
