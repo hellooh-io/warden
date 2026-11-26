@@ -106,10 +106,25 @@ export const register: Register = (on, options) => {
 
   on('engine.create', async ($, e, next) => {
     const beneath = await next(e)
+    const root = beneath.plugin.root
+    const attempt = (cmd: string[], args: string[], path: string) =>
+      beneath.process
+        .run([...cmd, ...args], { timeoutMs: 120_000, env: path ? { PYTHONPATH: path } : {} })
+        .catch((err: unknown) => ({ exitCode: 127, stdout: '', stderr: `could not run ${cmd.join(' ')}: ${String(err)}` }))
+    // With no warden on PATH and no PYTHONPATH set, run the checkout this mod ships in (plugin/..),
+    // through any symlink the mods folder holds.
+    let found: Promise<string> | null = null
+    const checkout = () =>
+      (found ??= beneath.process
+        .run(['/bin/sh', '-c', 'cd -P "$0" && cd .. && pwd -P', root])
+        .then(r => r.stdout.trim())
+        .catch(() => ''))
     const run: Run = async args => {
-      const r = await beneath.process
-        .run([...argv, ...args], { timeoutMs: 120_000, env: pythonPath ? { PYTHONPATH: pythonPath } : {} })
-        .catch((err: unknown) => ({ exitCode: 127, stdout: '', stderr: `could not run ${argv.join(' ')}: ${String(err)}` }))
+      let r = await attempt(argv, args, pythonPath)
+      if (r.exitCode === 127 && /ENOENT|not found/.test(r.stderr) && !pythonPath) {
+        const repo = await checkout()
+        if (repo) r = await attempt(['python3', '-m', 'warden'], args, repo)
+      }
       return { ok: r.exitCode === 0, out: r.exitCode === 0 ? r.stdout : `${r.stderr}\n${r.stdout}` }
     }
     return { ...beneath, warden: makeWarden(run) }

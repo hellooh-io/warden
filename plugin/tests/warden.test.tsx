@@ -47,7 +47,7 @@ test('a warden skill can be hidden, and a plugin moved back to native', async ($
   const toasts: string[] = []
   on('ui.toast', (_$, e) => {
     toasts.push(String(e.text))
-    return { value: {} }
+    return { value: undefined }
   })
   on('process.run', (_$, e) => {
     calls.push(e.argv.slice(1))
