@@ -37,6 +37,10 @@ def build_parser():
     it.add_argument("--print", dest="print_only", action="store_true", help="Print the block and exit.")
     it.add_argument("--yes", action="store_true", help="Do not prompt; use --scope/--file (non-interactive).")
 
+    im = sub.add_parser("import", help="interactive: move Claude Code's plugins and skills in, suggest workflows, clean up")
+    im.add_argument("--home", default=None,
+                    help="Operate on this Claude home instead of the real ~/.claude (safe testing).")
+
     cl = sub.add_parser("cleanup", help="find stale entries, duplicates, native leftovers and old backups")
     cl.add_argument("--apply", action="store_true", help="fix the findings, asking once per group")
     cl.add_argument("--yes", action="store_true", help="with --apply: do not ask (for scripts)")
@@ -150,6 +154,9 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         print(json.dumps(_listing(reg), indent=2)); return 0
     if cmd == "workflow":
         return _run_workflow(args, reg)
+    if cmd == "import":
+        from .importer import run_import
+        return run_import(cenv, reg, now, _prompt)
     if cmd == "cleanup":
         return _run_cleanup(args, reg, cenv, now)
     if cmd == "migrate":
