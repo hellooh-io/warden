@@ -120,7 +120,7 @@ test('the Skills tab hides a skill from the / menu', async ($, on) => {
   on('ui.invalidate', () => ({ value: undefined }))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await ui.press({ key: 'tab-skills' })
-  await ui.select({ key: 'menu-beta:deploy', value: 'hidden' })
+  await ui.press({ key: 'menu-beta:deploy' })
   expect(calls).toContainEqual(['menu', 'hide', 'beta:deploy'])
   await ui.unmount()
 })

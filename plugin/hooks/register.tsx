@@ -519,7 +519,7 @@ const firstSentence = (text = '') => {
 
 /** Skills: whether each one shows in the / menu (a workflow's step hides unless you show it). */
 async function skillsView($: EngineInterface, els: Els, status: WardenStatus) {
-  const { Box, Text, Select } = els
+  const { Box, Text, Button } = els
   const running = await read($, busy)
   const skills = status.items.filter(i => i.kind === 'skill')
   const groups = new Map<string, WardenItem[]>()
@@ -537,11 +537,11 @@ async function skillsView($: EngineInterface, els: Els, status: WardenStatus) {
           hint: i.workflows?.length ? `Step of ${i.workflows.map(bare).join(', ')}` : firstSentence(i.description) || ' ',
           noPicker: true,
           extra: (
-            <Select
+            <Button
               key={`menu-${refOf(i)}`}
-              options={[{ value: 'shown', label: 'Shown' }, { value: 'hidden', label: 'Hidden' }]}
-              value={i.in_menu === false ? 'hidden' : 'shown'}
-              onSelect={v => (v === 'shown') !== (i.in_menu !== false) && menuFromPane($, i, v === 'shown')}
+              label={i.in_menu === false ? 'Hidden' : 'Shown'}
+              variant={i.in_menu === false ? 'secondary' : 'primary'}
+              onPress={() => menuFromPane($, i, i.in_menu === false)}
             />
           ),
         }))),
