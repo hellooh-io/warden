@@ -86,8 +86,8 @@ this goal. This document changes over time. Open an issue to propose a change.
   name. Routing lists already accept `server/name`.
 - Publish the package to PyPI. Give a one-line install.
 - Decision engines considered, not built (each fits as an engine): an Ollama engine
-  (local, out of process) for models such as nimble (Bespoke-Nimble-9B, 9.5 GB,
-  installed locally), clef (Cloudflare, 27B, 17 GB, installed),
+  (local, out of process) for models such as nimble (Bespoke-Nimble-9B, 9.5 GB),
+  clef (Cloudflare, 27B, 17 GB),
   pplx-decider-flash (Perplexity 4B, 4.6 GB+), d3 (3.1 GB+), and autotrust-jev
   (8 GB+); and laya's classic encoder checkpoints (`convaiinnovations/laya`,
   `laya-multilingual`) as smaller in-process options.
