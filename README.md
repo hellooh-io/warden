@@ -168,9 +168,10 @@ subcommand is `serve`.
 | `warden routing exclude <name...>` | Adds names to `exclude`. |
 | `warden routing describe <name> <text>` / `warden routing describe <name> --clear` | Sets or removes a routing-only description override. |
 | `warden routing add-rule --ext <e...> \| --glob <g> [--prefer <n...>] [--exclude <n...>]` | Adds a per-file routing rule. |
-| `warden routing semantic <on\|off> [--backend model2vec\|laya] [--tie-window <f>] [--top-k <n>]` | Turns semantic routing on or off. Other semantic settings are kept. Refer to [Semantic routing](#semantic-routing-optional). |
-| `warden semantic download [--backend model2vec\|laya]` | Fetches the pinned model weights. It prints the path to stderr. |
-| `warden semantic eval [--backend model2vec\|laya]` | Runs the route eval set through lexical and each available backend. It needs a source checkout. It exits 1 when model2vec misses a shovel case (laya is report-only), and 2 when it cannot run (no backend available, an unknown or unavailable backend, or not a source checkout). |
+| `warden engine list` | Prints each decision engine, whether it can run here (and why not), and why you would select it. Refer to [Choosing a decision engine](#choosing-a-decision-engine). |
+| `warden engine use <name> [--tie-window <f>] [--top-k <n>] [--option <key>=<value> ...]` | Writes `routing.engine`. `<name>` is a built-in engine or `module:attr`. The same engine's stored settings are kept; another engine replaces them. |
+| `warden engine download [<name>]` | Fetches an engine's pinned weights (default `model2vec`). It prints the path to stderr. |
+| `warden engine eval [--engine <name>]` | Runs the route eval set through `fuzzy` and each available engine, a configured `module:attr` engine included. It needs a source checkout. It exits 1 when model2vec misses a shovel case (the others are report-only), and 2 when it cannot run (no engine beside fuzzy available, an unknown or unavailable engine, or not a source checkout). |
 | `warden auto-start list` | Prints the Skills that load at every session start. |
 | `warden auto-start add <name...>` | Marks Skills to load at every session start. Restart the client to apply. |
 | `warden auto-start remove <name...>` | Stops the Skills from loading at every session start. |
@@ -198,9 +199,10 @@ catalog again. Therefore `search` shows the change immediately. The actions are:
 - `restore` — `params: {id}`.
 - `get_routing` — returns the routing configuration.
 - `set_routing` — `params: {mode?, priority_order?, exclude?, rules?,
-  descriptions?, semantic?}`. It changes the routing configuration. Each given
-  key replaces the stored one, except `semantic`, which merges onto the stored
-  block; a `null` value inside `semantic` clears that key. Pass
+  descriptions?, engine?}`. It changes the routing configuration. Each given
+  key replaces the stored one, except `engine`, which merges onto the stored
+  block when it names the same engine (or none); a `null` value inside `engine`
+  clears that key, and `engine: null` goes back to `fuzzy`. Pass
   `descriptions: {}` to remove every override. Refer to [Routing](#routing).
 - `set_auto_start` — `params: {name, enabled?}`. It marks a Skill to load at
   every session start, or it removes the mark. Refer to
@@ -224,11 +226,14 @@ calls `call_tool` or `use_skill` on the result.
 
 The result is `{"mode", "single_option", "chosen", "candidates"}`. Each
 candidate has a `name`, a `score`, and `reasons`, plus a `server` for a tool (a
-Skill has none). When semantic routing is enabled but falls back, the result
+Skill has none). When the configured decision engine falls back, the result
 also has a top-level `reason`. `chosen` is `null` when nothing matches, and in
-`ask` mode when there is more than one candidate. A backend that abstains can also return
+`ask` mode when there is more than one candidate. An engine that abstains can also return
 `null` with candidates (laya does, when its calibrated `route` is `review`). Then
-pick one of the candidates, if any, or call `search`.
+pick one of the candidates, if any, or call `search`. The `delegate` engine
+always returns `null` with candidates and a top-level `delegate` instruction:
+give the task and the candidates to a small, cheap subagent and call the tool
+it picks. Refer to [Choosing a decision engine](#choosing-a-decision-engine).
 
 Routing rules live in the configuration (the `routing` block). warden reads
 them at each call, so a change takes effect immediately.
@@ -243,8 +248,8 @@ them at each call, so a change takes effect immediately.
   `exclude` only.
 - `descriptions` — optional. An object that maps a name to a short
   replacement description, used for routing only. Use it when a downstream
-  description is long or overlaps with another tool's. It applies to both the
-  lexical and the semantic stage. When both the bare and the qualified name are
+  description is long or overlaps with another tool's. It applies to every
+  decision engine. When both the bare and the qualified name are
   set, the qualified one wins. `search` and the catalog are unchanged: `search`
   stays lexical over the original descriptions.
 
@@ -272,83 +277,182 @@ warden routing describe keenable/search_web_pages --clear
 warden routing show
 ```
 
-### Semantic routing (optional)
+### Choosing a decision engine
 
-Lexical routing needs the task to share words with the tool description.
-"putting in some tulip bulbs" shares no words with a gardening trowel, so the
-lexical scorer finds nothing. The opt-in semantic stage ranks by embedding
-similarity in the warden process instead. The base install stays `mcp` only.
+The decision engine is the part of `route` that ranks the catalog for a task.
+warden has four built in, and you can add your own. Set one with a single
+config key, `routing.engine`, or with the CLI:
 
 ```bash
-pip install -e ".[semantic]"     # from a source checkout
-warden semantic download         # fetches the pinned weights, prints the path to stderr
-warden routing semantic on       # writes routing.semantic, prints the block
+warden engine list               # each engine, whether it can run here, and why you would pick it
+warden engine use model2vec      # writes routing.engine, prints the block
 warden routing show
 ```
 
-The `semantic` extra installs model2vec. Beyond what `mcp` already brings, it
-adds numpy, huggingface-hub, tokenizers, safetensors, hf-xet, filelock, fsspec,
-packaging, PyYAML, tqdm, Jinja2, MarkupSafe, joblib and cloudpickle.
+With no `routing.engine`, warden uses `fuzzy`, and `route` behaves exactly as
+it did before engines existed.
 
-The `routing.semantic` block:
+Every engine gets the same treatment from routing. `exclude` and
+`descriptions` apply before the engine sees the catalog. The engine only
+ranks. Then routing applies the tie window, `priority_order`, rule `prefer`,
+`top_k` and the fallback the same way for every engine except `fuzzy`, which
+keeps its own additive boosts (see [Routing](#routing)).
 
-```json
-"semantic": {"enabled": true, "backend": "model2vec", "tie_window": 0.05, "top_k": 5}
+**Measured accuracy.** `warden engine eval` runs two locked catalogs of 8 cases
+each, under their locked routing config. These are the numbers each engine got:
+
+| engine | shovels | web search |
+| --- | --- | --- |
+| `fuzzy` | 3/8 | 2/8 |
+| `model2vec` (`potion-base-32M`) | 8/8 | 5/8 |
+| `laya` (vega engine, zero-shot) | 4/8 (4 abstain) | 0/8 (7 abstain) |
+| `delegate` | n/a | n/a |
+
+An abstain is not a pass. `delegate` gets no number because the pick is made by
+your agent's subagent, not by warden.
+
+#### fuzzy (the default)
+
+Select it when your tasks use the same words as your tool descriptions, or
+when you want nothing extra installed. It scores word overlap between the task
+and each tool's name, description and argument names.
+
+- Costs: nothing to install, no weights, about a millisecond per route.
+- Needs: nothing.
+- Avoid it when tasks are phrased in everyday words that the descriptions do not
+  use. "putting in some tulip bulbs" shares no words with a gardening trowel, so
+  fuzzy finds nothing.
+
+#### model2vec (recommended upgrade)
+
+Select it when fuzzy misses tasks that mean the same thing in other words. It
+embeds the task and each tool with static embeddings and ranks by similarity,
+in the warden process, on CPU.
+
+```bash
+pip install -e ".[semantic]"           # from a source checkout
+warden engine download model2vec       # fetches the pinned weights, prints the path to stderr
+warden engine use model2vec
 ```
 
-- `enabled` — `false` behaves exactly like no `semantic` block.
-- `backend` — `"model2vec"` (the default) or `"laya"` (see below).
-- `model` and `revision` — optional, and set together or not at all. The default
-  pin is `minishlab/potion-base-32M` at revision
-  `1e5a03f8eeb2c98b928fbbd846f22f816360919f`. `warden semantic download` fetches
-  only the default pin, so a custom model must already be in the Hugging Face
-  cache.
-- `tie_window` — a number in [0, 1], default 0.05. See the tie-break below.
-- `top_k` — an integer from 1 to 20, default 5. Semantic results never hold more
-  candidates than this. There is no score floor: correct picks can score as low
-  as 0.014.
+- Costs: about 130 MB of weights (`minishlab/potion-base-32M` at
+  `1e5a03f8eeb2c98b928fbbd846f22f816360919f`). The `semantic` extra adds
+  model2vec, numpy, huggingface-hub, tokenizers, safetensors, hf-xet, filelock,
+  fsspec, packaging, PyYAML, tqdm, Jinja2, MarkupSafe, joblib and cloudpickle.
+  The first route loads the model (about 0.2 s); after that a route takes well
+  under a millisecond.
+- Needs: the downloaded weights. Options: `model` and `revision`, set together
+  or not at all. `warden engine download` fetches only the default pin, so a
+  custom model must already be in the Hugging Face cache.
+- Avoid it when your tool descriptions are long and overlap. The web search
+  tools keep the top scores within a few hundredths, and three of 8 web cases
+  pick the wrong tool:
+  - "summarize the article at this link" picks TinyFish `fetch_content`, not
+    Keenable `fetch_page_content`.
+  - "read this React single-page app" picks `run_web_automation`, not
+    `fetch_content`.
+  - "cited multi-source report" picks Keenable `search_web_pages`, not
+    `run_deep_research`.
 
-Each semantic candidate's `score` is the raw similarity, rounded to 4 places,
-and its `reasons` read `semantic 0.71 (model2vec)`.
+  Static embeddings also ignore word order and negation. A low score does not
+  mean a wrong pick, so model2vec never abstains.
+
+#### laya (measured, not recommended)
+
+Select it only to try a calibrated model that would rather abstain than guess.
+It runs laya's default engine since laya 0.5.0, vega: the `nandakishorm/vega-U`
+engine at `22303fad` (66 MB) reading through the frozen `Qwen/Qwen3.5-0.8B` at
+`2fc06364` (1.77 GB).
+
+```bash
+pip install 'warden[laya]'
+warden engine download laya
+warden engine use laya
+```
+
+- Costs: about 1.84 GB of weights plus torch. The first route loads the model
+  (about 2 s on the Mac that ran the eval); after that a route takes tens of
+  milliseconds.
+- Needs: both pinned snapshots in the local cache. The download also links the
+  reader as `<hub cache>/warden-vega/<revision>/Qwen3.5-0.8B`, the name vega
+  checks. Options: `model` and `revision`, as for model2vec.
+- How it decides: it asks one choice question (`agent.predict`) over up to 8
+  candidates (the fuzzy top 5 and the model2vec top 5). Each option is the
+  candidate's name and its first sentence (vega cuts an option at 32 tokens),
+  and the task alone is the state. No fit or calibration runs on warden's side.
+  warden routes on vega's `route`, never on a probability. `route` is `review`
+  when vega abstains (the top probability is under the threshold calibrated for
+  a 10% error rate, laya's default risk) or when the conformal `prediction_set`
+  (alpha 0.10) holds more than one option. Then `chosen` is `null`, the set
+  members come first in `candidates`, and the last reason names why, for
+  example `laya review: abstain (p 0.35), ambiguous prediction_set of 3`. vega's
+  `unbound` (off-distribution) flag is added to that reason but never routes,
+  as laya's docs advise. Its order is its own decision, so `tie_window`, rule
+  `prefer` and `priority_order` do not reorder it (`exclude` still removes
+  candidates first). The score is vega's probability, for display and order
+  only.
+- Avoid it in most setups. Measured with laya 0.5.4 and no prompt tuning, it
+  got shovels 4 right and 4 abstains, and web search 0 right, 7 abstains and 1
+  wrong pick: `keenable/fetch_page_content` at p 0.79 for "log into the vendor
+  portal and download last month invoice". `warden[laya]` also pulls in
+  `vegaml` (Apache-2.0), laya's engine. Its `learn` component now lives in the
+  separate `vegaml-learn` package under PolyForm Noncommercial 1.0.0, which
+  `warden[laya]` does not install.
+
+#### delegate (your agent picks)
+
+Select it when your agent can run a small, cheap subagent and you want a model
+to make the pick without running one in warden. warden returns a short list:
+the fuzzy top hits merged with the model2vec top hits when model2vec is
+available, deduped, capped at `top_k`. `chosen` is `null`, and the result
+carries a top-level `delegate` instruction. The capability block that
+`warden init` writes tells the agent to give the task and the candidates to a
+small, cheap subagent and call the tool it picks.
+
+- Costs: nothing in warden. Each route costs your agent one subagent call.
+- Needs: an agent that can start a subagent. Install `warden[semantic]` and
+  download its weights too if you want model2vec candidates in the list.
+- Avoid it when you want `route` to answer by itself, or when an extra model
+  call per route is too slow or too costly. Candidates carry names, not
+  descriptions, so the subagent picks from the names alone unless your agent
+  calls `search` for more.
+
+#### Configuration
+
+```json
+"engine": {"name": "model2vec", "tie_window": 0.05, "top_k": 5}
+```
+
+- `name` — `fuzzy`, `model2vec`, `laya`, `delegate`, or `module:attr` for your
+  own engine (see below).
+- `tie_window` — a number in [0, 1], default 0.05. See the tie-break below.
+- `top_k` — an integer from 1 to 20, default 5. An engine's results never hold
+  more candidates than this. There is no score floor: correct picks can score
+  as low as 0.014.
+- Any other key is the engine's own option. An engine rejects keys it does not
+  know.
+
+`fuzzy` ignores `tie_window` and `top_k`. For the other engines, each
+candidate's `score` is the engine's raw score, rounded to 4 places, and its
+`reasons` read `semantic 0.71 (model2vec)`.
 
 **Tie-break.** Configuration decides only near-ties: candidates within
 `tie_window` of the top raw score. A context-matched rule `prefer` wins anywhere
 in the window. `priority_order` reorders a near-tie only when the raw top is
 itself in `priority_order`; then the earliest listed entry in the window wins.
 Outside the window the raw top always wins. Preferences never add to a score, so
-a clear semantic winner always stands. The winner's reasons add, for example,
-`preferred within tie window 0.05 (priority_order #1)`. This applies to model2vec
-only: laya's pick is its own calibrated decision, so `tie_window`, rule `prefer`,
-and `priority_order` do not reorder it (`exclude` still removes candidates first).
+a clear winner always stands. The winner's reasons add, for example,
+`preferred within tie window 0.05 (priority_order #1)`. An engine whose order is
+its own decision (laya, delegate) skips the tie-break.
 
 **Fallback.** `route()` reads weights only from the local Hugging Face cache
-(`warden semantic download` fills it). When semantic routing is enabled but cannot run (the
-extra is missing, the weights are missing or incomplete, the backend is not in this build, or
-the backend raises), `route()` uses the lexical path. It adds `semantic
-unavailable: <why>; lexical fallback` to the candidate reasons and as the
-top-level `reason` (so it shows even with no candidates), and prints a
-warning to stderr once per reason. It never raises to the caller, and it never
-writes to stdout.
-
-**Measured accuracy.** `warden semantic eval` runs each catalog under its locked
-routing config, so the lexical numbers are under that config too. Each catalog
-has 8 cases. The eval exits 1 when model2vec misses a shovel case (laya is
-report-only), and 2 when it cannot run.
-
-| scorer | shovels | web search |
-| --- | --- | --- |
-| lexical | 3/8 | 2/8 |
-| model2vec `potion-base-32M` | 8/8 | 5/8 |
-| laya (vega engine, Qwen3.5-0.8B reader) | 4/8 (4 abstain) | 0/8 (7 abstain) |
-
-The model2vec web misses:
-
-- "summarize the article at this link" picks TinyFish `fetch_content`, not
-  Keenable `fetch_page_content`.
-- "read this React single-page app" picks `run_web_automation`, not
-  `fetch_content`.
-- "cited multi-source report" picks Keenable `search_web_pages`, not
-  `run_deep_research`.
+(`warden engine download` fills it), and never uses the network. When the
+configured engine cannot run (the extra is missing, the weights are missing or
+incomplete, a `module:attr` does not import, or the engine raises), `route()`
+uses `fuzzy`. It adds `engine <name> unavailable: <why>; fuzzy fallback` to the
+candidate reasons and as the top-level `reason` (so it shows even with no
+candidates), and prints a warning to stderr once per reason. It never raises to
+the caller, and it never writes to stdout.
 
 **Measured example: description overrides (not the eval).** The eval above
 uses the locked config with no overrides. As a one-off check, the web catalog
@@ -365,42 +469,62 @@ was run under its locked config plus these `descriptions`:
 }
 ```
 
-model2vec went from 5/8 to 8/8, and lexical from 2/8 to 4/8. The overrides were
+model2vec went from 5/8 to 8/8, and fuzzy from 2/8 to 4/8. The overrides were
 written with the eval cases in view, so treat this as an upper bound on what
 short descriptions can do, not as a held-out result.
 
-**Limits.** Similarity is not understanding. Static embeddings ignore word order
-and negation. Long, overlapping descriptions (the web search tools) keep the top
-scores within a few hundredths, so the right tool can lose. A low score does not
-mean a wrong pick, so model2vec never abstains.
+#### Build your own
 
-**laya backend (opt-in, measured, not recommended).** Install it with
-`pip install 'warden[laya]'`, then run `warden semantic download --backend laya`.
-It runs laya's default engine since laya 0.5.0, vega: the `nandakishorm/vega-U`
-engine at `22303fad` (66 MB) reading through the frozen `Qwen/Qwen3.5-0.8B` at
-`2fc06364` (1.77 GB), about 1.84 GB plus torch. Both are pinned, and `route()`
-loads them from the local cache only. The download also links the reader as
-`<hub cache>/warden-vega/<revision>/Qwen3.5-0.8B`, the name vega checks. It asks
-one choice question (`agent.predict`) over up to 8 candidates (the lexical top
-5 and the model2vec top 5). Each option is the candidate's name and its first
-sentence (vega cuts an option at 32 tokens), and the task alone is the state.
-No fit or calibration runs on warden's side: the answer comes from the
-checkpoint's shipped calibration. warden routes on vega's `route`, never on a
-probability. `route` is `review` when vega abstains (the top probability is under
-the threshold calibrated for a 10% error rate, laya's default risk) or when the
-conformal `prediction_set` (alpha 0.10) holds more than one option. Then `chosen`
-is `null`, the set members come first in `candidates`, and the last reason names
-why, for example `laya review: abstain (p 0.35), ambiguous prediction_set of 3`.
-vega's `unbound` (off-distribution) flag is added to that reason but never
-routes, as laya's docs advise. The score is vega's probability, for display and
-order only. Measured with laya 0.5.4 and no prompt tuning: shovels 4 right and 4
-abstains, web search 0 right, 7 abstains and 1 wrong pick, against model2vec's
-8/8 and 5/8. An abstain is not a pass. Its single wrong pick was
-`keenable/fetch_page_content` at p 0.79 for "log into the vendor portal and download
-last month invoice". model2vec remains the recommended backend. `warden[laya]`
-also pulls in `vegaml` (Apache-2.0), laya's engine. Its `learn` component now
-lives in the separate `vegaml-learn` package under PolyForm Noncommercial 1.0.0,
-which `warden[laya]` does not install.
+An engine is any object with a `name`, a one-line `summary`, and three methods.
+`validate(options)` checks the engine's own config keys and raises
+`ValueError` on one it does not know. `available(options)` returns
+`(ok, why)`, offline, and never raises. `rank(task, entries, options)` returns
+a `Decision`: a list of `(score, entry)` pairs, best first. A `Decision` can
+also carry `abstain` (a reason to return `chosen: null`), `decided` (skip the
+tie-break) and `delegate` (an instruction for the agent). An engine with
+weights can add `download(options)`, which `warden engine download` calls.
+`options` holds every `routing.engine` key except `name`, `tie_window` and
+`top_k`. Import optional dependencies inside the methods, and never write to
+stdout: it is the MCP transport.
+
+This one counts the task's words that appear in each description:
+
+```python
+# my_engine.py
+from warden.engines import Decision
+
+
+class WordMatch:
+    name = "wordmatch"
+    summary = "Counts the task's words that appear in each description."
+
+    def validate(self, options):
+        if options:
+            raise ValueError(f"unknown key(s): {', '.join(sorted(options))}")
+        return options
+
+    def available(self, options):
+        return True, "ok"
+
+    def rank(self, task, entries, options):
+        words = set(task.lower().split())
+        scored = [(float(len(words & set(e.get("description", "").lower().split()))), e) for e in entries]
+        return Decision(sorted(scored, key=lambda p: p[0], reverse=True))
+```
+
+Put `my_engine.py` where the warden process can import it (installed, or on
+its `PYTHONPATH`), then point the config at the class. warden calls it with no
+arguments to make the engine:
+
+```bash
+warden engine use my_engine:WordMatch
+```
+
+```json
+"engine": {"name": "my_engine:WordMatch"}
+```
+
+`warden engine list` and `warden engine eval` then include it.
 
 ## Always-on Skills (auto_start)
 
@@ -525,8 +649,9 @@ python3 -m unittest discover -s tests -v
 `tests.test_search` and `tests.test_config` are self-contained and need no other
 software. `tests.test_integration` runs the full server through stdio MCP. It
 uses a test MCP server and a test skill, and it needs `mcp`. If `mcp` is not
-installed, this test skips automatically. The real-model semantic tests need
-the `semantic` extra and the downloaded weights; without them they skip.
+installed, this test skips automatically. The real-model engine tests need
+the `semantic` (or `laya`) extra and the downloaded weights; without them they
+skip.
 
 ## Design notes
 
