@@ -38,7 +38,8 @@ class ReadmeEngineTests(unittest.TestCase):
         got = plan_route(cat["entries"], "dig a hole in the garden", None, routing, None)
         self.assertNotIn("reason", got)  # it ran, no fuzzy fallback
         self.assertTrue(got["chosen"])
-        self.assertTrue(all(c["reasons"][0].endswith("(wordmatch)") for c in got["candidates"]))
+        self.assertTrue(all(c["reasons"][0].startswith("my_engine:WordMatch ") for c in got["candidates"]))
+        self.assertTrue(all("description" not in c for c in got["candidates"]))  # delegate only
         scores = [c["score"] for c in got["candidates"]]
         self.assertEqual(scores, sorted(scores, reverse=True))
 

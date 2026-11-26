@@ -402,20 +402,26 @@ warden engine use laya
 #### delegate (your agent picks)
 
 Select it when your agent can run a small, cheap subagent and you want a model
-to make the pick without running one in warden. warden returns a short list:
-the fuzzy top hits merged with the model2vec top hits when model2vec is
-available, deduped, capped at `top_k`. `chosen` is `null`, and the result
-carries a top-level `delegate` instruction. The capability block that
+to make the pick without running one in warden. warden returns a list: the
+fuzzy top hits merged with the model2vec top hits when model2vec is available,
+deduped, then the remaining tools and Skills in catalog order, up to
+`max_candidates`. Each candidate carries its routing `description` (after any
+`routing.descriptions` override), and its reason says `ranked by
+fuzzy+model2vec` (or `ranked by fuzzy` without model2vec) or `unranked (catalog
+order)`. The `score` only reflects that order, from 1.0 down. `chosen` is
+`null`, and the result carries a top-level `delegate` instruction. The capability block that
 `warden init` writes tells the agent to give the task and the candidates to a
 small, cheap subagent and call the tool it picks.
 
 - Costs: nothing in warden. Each route costs your agent one subagent call.
 - Needs: an agent that can start a subagent. Install `warden[semantic]` and
-  download its weights too if you want model2vec candidates in the list.
-- Avoid it when you want `route` to answer by itself, or when an extra model
-  call per route is too slow or too costly. Candidates carry names, not
-  descriptions, so the subagent picks from the names alone unless your agent
-  calls `search` for more.
+  download its weights too if you want model2vec to rank the list. Option:
+  `max_candidates`, an integer from 1 to 100, default 20. It replaces `top_k`,
+  which delegate ignores.
+- Avoid it when you want `route` to answer by itself, when an extra model call
+  per route is too slow or too costly, or when your catalog is large enough
+  that 20 descriptions make the subagent's prompt costly (lower
+  `max_candidates`).
 
 #### Configuration
 
@@ -432,9 +438,13 @@ small, cheap subagent and call the tool it picks.
 - Any other key is the engine's own option. An engine rejects keys it does not
   know.
 
-`fuzzy` ignores `tie_window` and `top_k`. For the other engines, each
-candidate's `score` is the engine's raw score, rounded to 4 places, and its
-`reasons` read `semantic 0.71 (model2vec)`.
+`fuzzy` ignores `tie_window` and `top_k`, and `delegate` ignores `top_k`. For
+the other engines, each candidate's `score` is the engine's raw score, rounded
+to 4 places, and its `reasons` start with the configured engine name and the
+score, for example `model2vec 0.71`, `laya 0.79` or `my_engine:WordMatch 1.00`.
+
+A stored `routing.semantic` block from before engines existed is an error:
+`routing.semantic was renamed to routing.engine; run warden engine use <name>`.
 
 **Tie-break.** Configuration decides only near-ties: candidates within
 `tie_window` of the top raw score. A context-matched rule `prefer` wins anywhere
@@ -481,7 +491,8 @@ An engine is any object with a `name`, a one-line `summary`, and three methods.
 `(ok, why)`, offline, and never raises. `rank(task, entries, options)` returns
 a `Decision`: a list of `(score, entry)` pairs, best first. A `Decision` can
 also carry `abstain` (a reason to return `chosen: null`), `decided` (skip the
-tie-break) and `delegate` (an instruction for the agent). An engine with
+tie-break), `delegate` (an instruction for the agent) and `reasons` (one
+reason per pair, in place of the default `<engine> <score>`). An engine with
 weights can add `download(options)`, which `warden engine download` calls.
 `options` holds every `routing.engine` key except `name`, `tie_window` and
 `top_k`. Import optional dependencies inside the methods, and never write to

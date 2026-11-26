@@ -15,34 +15,55 @@ HAVE_M2V = model2vec.available()[0]
 SHOVELS = CATALOGS["shovels"]["entries"]
 
 
+def _dense(entries, order):
+    """model2vec's ranking of the entries it is given (descriptions applied), in ``order``."""
+    rank = {qualified(e): i for i, e in enumerate(order)}
+    return [(1.0, e) for e in sorted((e for e in entries if qualified(e) in rank), key=lambda e: rank[qualified(e)])]
+
+
 def _route(task, routing=None, mode=None, dense=None):
     routing = _validate_routing({**(routing or {}), "engine": {"name": "delegate", **(routing or {}).get("engine", {})}})
     with mock.patch.object(model2vec, "available", return_value=(dense is not None, "x")), \
-            mock.patch.object(model2vec, "rank", return_value=[(1.0, e) for e in dense or []]), \
+            mock.patch.object(model2vec, "rank", side_effect=lambda t, ents: _dense(ents, dense or [])), \
             mock.patch("sys.stderr", new_callable=io.StringIO):
         return plan_route(SHOVELS, task, None, routing, mode)
 
 
 class DelegateTests(unittest.TestCase):
-    def test_hands_the_pick_to_the_agent(self):
-        got = _route("dig a hole", dense=list(reversed(SHOVELS)))
+    def test_hands_the_pick_to_the_agent_with_descriptions(self):
+        dense = list(reversed(SHOVELS))
+        got = _route("dig a hole", {"descriptions": {"site/backhoe": "big digger"}}, dense=dense)
         self.assertIsNone(got["chosen"])
         self.assertEqual(got["delegate"], delegate.INSTRUCTION)
         self.assertNotIn("reason", got)
         names = [qualified(c) for c in got["candidates"]]
         self.assertEqual(len(names), len(set(names)))
         self.assertEqual(set(names), {qualified(e) for e in SHOVELS})
+        by_name = {qualified(c): c for c in got["candidates"]}
+        self.assertEqual(by_name["site/backhoe"]["description"], "big digger")  # the routing description
+        self.assertTrue(all(c["reasons"] == ["ranked by fuzzy+model2vec"] for c in got["candidates"]))
+        scores = [c["score"] for c in got["candidates"]]
+        self.assertEqual(scores, sorted(scores, reverse=True))
 
-    def test_fuzzy_alone_when_model2vec_is_missing(self):
+    def test_paraphrase_on_bare_install_pads_in_catalog_order(self):
+        got = _route("putting in some tulip bulbs")  # fuzzy finds nothing, no model2vec
+        self.assertEqual([qualified(c) for c in got["candidates"]], [qualified(e) for e in SHOVELS])
+        self.assertTrue(all(c["reasons"] == ["unranked (catalog order)"] for c in got["candidates"]))
+        self.assertEqual(got["delegate"], delegate.INSTRUCTION)
+
+    def test_ranked_first_then_padding(self):
         got = _route("dig a hole")
         lexical = plan_route(SHOVELS, "dig a hole", None, _validate_routing({}), None)
-        self.assertEqual({c["name"] for c in got["candidates"]}, {c["name"] for c in lexical["candidates"]})
-        self.assertIsNone(got["chosen"])
+        n = len(lexical["candidates"])
+        self.assertEqual({c["name"] for c in got["candidates"][:n]}, {c["name"] for c in lexical["candidates"]})
+        self.assertEqual([c["reasons"][0] for c in got["candidates"]],
+                         ["ranked by fuzzy"] * n + ["unranked (catalog order)"] * (len(SHOVELS) - n))
 
-    def test_top_k_caps_and_a_single_candidate_is_still_delegated(self):
-        got = _route("dig a hole", {"engine": {"top_k": 1}}, mode="auto", dense=SHOVELS)
+    def test_max_candidates_caps_and_a_single_candidate_is_still_delegated(self):
+        got = _route("dig a hole", {"engine": {"max_candidates": 1}}, mode="auto", dense=SHOVELS)
         self.assertEqual((len(got["candidates"]), got["single_option"], got["chosen"]), (1, True, None))
         self.assertIn("delegate", got)
+        self.assertEqual(len(_route("x", {"engine": {"top_k": 1}})["candidates"]), len(SHOVELS))  # not top_k
 
     def test_exclude_applies_and_no_candidates_drops_the_instruction(self):
         got = _route("dig a hole", {"exclude": [e["name"] for e in SHOVELS]}, dense=[])
@@ -52,8 +73,11 @@ class DelegateTests(unittest.TestCase):
     def test_engine_contract(self):
         engine = get_engine("delegate")
         self.assertEqual(engine.available({}), (True, "ok"))
-        with self.assertRaises(ValueError):
-            engine.validate({"model": "m"})
+        self.assertEqual(engine.validate({"max_candidates": "10"}), {"max_candidates": 10})
+        for bad in ({"model": "m"}, {"max_candidates": 0}, {"max_candidates": 101}, {"max_candidates": True},
+                    {"max_candidates": 2.0}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                engine.validate(bad)
 
 
 @unittest.skipUnless(HAVE_M2V, "requires model2vec and the pinned potion-base-32M snapshot")

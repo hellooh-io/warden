@@ -34,15 +34,18 @@ class Decision(list):
 
     ``abstain``: a reason to return ``chosen: None`` (laya's review).
     ``decided``: the engine's order is final, so routing skips its tie window.
-    ``delegate``: an instruction for the calling agent (the delegate engine).
+    ``delegate``: an instruction for the calling agent (the delegate engine). Routing then
+    keeps every pair (no top_k cut) and adds each entry's routing description.
+    ``reasons``: one reason per pair, in place of the default ``"<engine> <score>"``.
     """
 
     def __init__(self, ranked=(), abstain: Optional[str] = None, decided: bool = False,
-                 delegate: Optional[str] = None) -> None:
+                 delegate: Optional[str] = None, reasons: Optional[list[str]] = None) -> None:
         super().__init__(ranked)
         self.abstain = abstain
         self.decided = decided
         self.delegate = delegate
+        self.reasons = reasons
 
 
 class Engine(Protocol):

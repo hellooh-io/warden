@@ -25,13 +25,16 @@ this goal. This document changes over time. Open an issue to propose a change.
     reported, not routed on. Measured zero-shot, untuned: shovels 4/8 with 4
     abstains, web search 0/8 with 7 abstains and 1 wrong pick.
   - Done: the delegate engine. warden runs no model: `route` returns the fuzzy
-    and model2vec candidates with `chosen: null` and a `delegate` instruction,
-    and the `warden init` block tells the agent to let a small, cheap subagent
-    pick.
+    and model2vec candidates, padded in catalog order and each with its routing
+    description, with `chosen: null` and a `delegate` instruction. The
+    `warden init` block and the `route` tool description tell the agent to let
+    a small, cheap subagent pick.
   - Done: per-tool description normalization (`routing.descriptions`, set
     with `warden routing describe` or `admin` `set_routing`). A measured
     example on the web catalog took model2vec from 5/8 to 8/8.
-  - Changed: `routing.engine` replaces `routing.semantic`, and `warden engine`
+  - Changed: `routing.engine` replaces `routing.semantic` (a stored
+    `routing.semantic` is now a validation error that names the rename), candidate
+    reasons start with the engine name (`model2vec 0.71`), and `warden engine`
     replaces `warden semantic download|eval` and `warden routing semantic
     on|off`. A routing name with `/` is read as `server/name`. A tool whose own
     name contains `/` must now be listed as `server/name` (`x/a/b`); a bare

@@ -102,6 +102,8 @@ def _validate_routing(routing) -> dict:
         "exclude": list(routing.get("exclude", [])),
         "rules": norm_rules,
     }
+    if "semantic" in routing:
+        raise ValueError("routing.semantic was renamed to routing.engine; run `warden engine use <name>`")
     if "engine" in routing:  # absent stays absent (fuzzy), so the block is unchanged from before
         out["engine"] = _validate_engine(routing["engine"])
     if "descriptions" in routing:  # absent stays absent, like engine
@@ -350,16 +352,22 @@ def _engine_route(catalog, task, block, excluded, prefer_names, priority_order, 
         delegate = getattr(ranked, "delegate", None)  # the calling agent picks (delegate)
         if not all(math.isfinite(raw) for raw, _ in ranked):
             raise ValueError("engine returned a non-finite score")
-        top_k = block.get("top_k", ENGINE_DEFAULTS["top_k"])
+        top_k = None if delegate else block.get("top_k", ENGINE_DEFAULTS["top_k"])  # delegate caps itself
         top = (list(ranked) if decided else sorted(ranked, key=lambda p: p[0], reverse=True))[:top_k]
-        label = getattr(engine, "name", name)
+        notes = getattr(ranked, "reasons", None)
+        if notes is not None and decided:
+            notes = notes[:len(top)]
+        else:
+            notes = None  # reasons stay aligned only when the engine's order is kept
 
         candidates = []
-        for raw, entry in top:
+        for i, (raw, entry) in enumerate(top):
             cand = {"type": entry.get("type"), "name": entry.get("name", ""), "score": round(raw, 4),
-                    "reasons": [f"semantic {raw:.2f} ({label})"]}
+                    "reasons": [notes[i] if notes else f"{name} {raw:.2f}"]}
             if entry.get("server") is not None:
                 cand["server"] = entry.get("server")
+            if delegate:  # the subagent picks from these, so it needs what each one does
+                cand["description"] = entry.get("description", "")
             if abstain:
                 cand["reasons"].append(abstain)
             candidates.append(cand)

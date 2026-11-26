@@ -74,7 +74,7 @@ class EngineRouteTests(unittest.TestCase):
     def test_no_floor_and_reason_and_raw_score(self):
         got = _route(_entries(2), _routing(), {"t0": 0.014, "t1": 0.00012345})
         self.assertEqual(got["chosen"]["name"], "t0")
-        self.assertEqual(got["chosen"]["reasons"], ["semantic 0.01 (model2vec)"])
+        self.assertEqual(got["chosen"]["reasons"], ["model2vec 0.01"])
         self.assertEqual(got["candidates"][1]["score"], 0.0001)
         self.assertEqual(got["chosen"]["server"], "s0")
 
@@ -157,6 +157,11 @@ class FallbackTests(unittest.TestCase):
     def _lexical(self, routing):
         with mock.patch("sys.stderr", new_callable=io.StringIO):  # the once-per-process fallback warning
             return plan_route(_catalog(), "create a github issue", None, routing, None)
+
+    def test_stored_semantic_block_names_the_rename(self):
+        with self.assertRaisesRegex(ValueError, r"routing.semantic was renamed to routing.engine; "
+                                                r"run `warden engine use <name>`"):
+            _validate_routing({"semantic": {"enabled": True}})
 
     def test_engine_absent_is_unchanged(self):
         base = _validate_routing({})
@@ -270,7 +275,7 @@ class RealModelGateTests(unittest.TestCase):
         for case in cat["cases"]:
             with self.subTest(task=case["task"]):
                 got = plan_route(cat["entries"], case["task"], None, routing, None)
-                self.assertTrue(any("(model2vec)" in r for r in got["chosen"]["reasons"]))
+                self.assertTrue(any(r.startswith("model2vec ") for r in got["chosen"]["reasons"]))
                 self.assertEqual(qualified(got["chosen"]), case["expected"])
 
 

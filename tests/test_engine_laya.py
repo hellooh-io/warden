@@ -206,7 +206,7 @@ class RealLayaTests(unittest.TestCase):
         task = cat["cases"][0]["task"]
         got = plan_route(cat["entries"], task, None, routing, None)
         self.assertTrue(got["candidates"])
-        self.assertTrue(all("(laya)" in c["reasons"][0] for c in got["candidates"]))
+        self.assertTrue(all(c["reasons"][0].startswith("laya ") for c in got["candidates"]))
         agent = laya._laya_agent(laya.LAYA_MODEL, laya.LAYA_REVISION)
         answer = agent.predict(*laya.laya_prompt(task, laya.laya_candidates(task, cat["entries"])))
         answer = answer["answers"]["tool"]
