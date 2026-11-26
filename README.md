@@ -657,10 +657,12 @@ Claude Code loads each MCP tool and Skill into the context at start. The
   Disabling a plugin turns off all of it, so warden moves a plugin fully only
   when it carries everything the plugin ships: its skills (the default
   `skills/` directory) and its hooks. A plugin with commands, agents, MCP or
-  LSP servers, a status line, output styles, themes, monitors, `bin/`,
+  LSP servers, workflows, channels, a status line, output styles, themes,
+  monitors, `bin/`,
   `userConfig`, dependencies, a plugin that another plugin depends on, a
   plugin a project's settings enable, or anything warden does not recognize is
-  refused, and the dry run names why. Move such a plugin with `--skills-only`,
+  refused, and the dry run names why. Folders Claude Code never loads, such as
+  `tests/`, `docs/` or `scripts/`, don't count. Move such a plugin with `--skills-only`,
   or keep it native. There is no `--force`.
 - **Personal skills** — warden moves the directory
   `~/.claude/skills/<name>` into a warden directory. warden adds that

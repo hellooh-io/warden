@@ -70,7 +70,7 @@ class SyncTests(_Base):
         s2 = H.sync_hooks(self.env, s1, None, "r")
         self.assertEqual(self.settings(), first)
         self.assertEqual(s1["written"], s2["written"])
-        self.assertEqual(len(first["hooks"]["PreToolUse"][0]["hooks"]), 2)
+        self.assertEqual(len(first["hooks"]["PreToolUse"]), 2)  # one group per copy
 
     def test_sync_never_removes_a_user_entry(self):
         synced = H.sync_hooks(self.env, self._store("a"), None, "r")
@@ -83,6 +83,17 @@ class SyncTests(_Base):
         H.sync_hooks(self.env, {"hooks": [], "written": synced["written"]}, None, "r")
         self.assertEqual(self.settings()["hooks"], {"PreToolUse": [{"matcher": "Bash", "hooks": [near]}],
                                                     "Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]})
+
+
+class StrictStoreTests(_Base):
+    def test_a_malformed_hooks_json_stops_a_migration(self):
+        add_plugin(self.home, "a@m", hooks=command_hook("a", "Bash"))
+        R.hooks_path(self.reg).parent.mkdir(parents=True)
+        R.hooks_path(self.reg).write_text("{oops")
+        before = self.settings()
+        with self.assertRaisesRegex(ValueError, "malformed"):
+            self.migrate("a@m")
+        self.assertEqual(self.settings(), before)
 
 
 class ApplyRestoreTests(_Base):

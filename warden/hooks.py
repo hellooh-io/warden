@@ -83,18 +83,9 @@ def apply_copies(settings: dict, remove: list, add: list) -> dict:
         removed = _remove(out, w) or removed
     if removed and out.get("hooks") == {}:
         del out["hooks"]
-    for c in add:
-        groups = out.setdefault("hooks", {}).setdefault(c["event"], [])
-        group = next((g for g in groups if g.get("__warden_new__") and g.get("matcher") == c.get("matcher")), None)
-        if group is None:
-            group = {"__warden_new__": True, **({"matcher": c["matcher"]} if c.get("matcher") is not None else {}),
-                     "hooks": []}
-            groups.append(group)
-        group["hooks"].append(c["hook"])
-    for groups in (out.get("hooks") or {}).values():
-        for g in groups if isinstance(groups, list) else []:
-            if isinstance(g, dict):
-                g.pop("__warden_new__", None)
+    for c in add:  # one group per copy: Claude Code accepts several groups with one matcher
+        group = {"matcher": c["matcher"]} if c.get("matcher") is not None else {}
+        out.setdefault("hooks", {}).setdefault(c["event"], []).append({**group, "hooks": [c["hook"]]})
     return out
 
 

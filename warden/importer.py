@@ -25,10 +25,12 @@ def suggest_workflows(skills) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for skill in skills:
         kids: list[str] = []
+        seen = {skill.get("path")}  # by the skill a mention resolves to, so `build` and p:build count once
         for pattern in _REFS:
             for ref in pattern.findall(skill.get("content", "")):
                 hits = matches_for(skills, ref)
-                if hits and hits[0].get("path") != skill.get("path") and ref not in kids:
+                if hits and hits[0].get("path") not in seen:
+                    seen.add(hits[0].get("path"))
                     kids.append(ref)
         if kids:
             out.setdefault(skill["name"], kids)
@@ -56,16 +58,15 @@ def run_import(env, reg, now, ask) -> int:
     for key in sorted(plugins):
         if not enabled.get(key):
             continue
-        feats = env.plugin_features(key)
         if C._resolved(plugins[key]["skills_root"]) in registered or key in reg.skills_only_plugins:
             print(f"  {key}: already in warden, skipped")
             continue
+        feats = env.plugin_features(key)
         print(f"  {key}: {plugins[key]['count']} skill(s); ships {', '.join(sorted(feats))}")
         todo_plugins.append((key, feats))
-    personal = [s for s in env.discover_personal_skills()]
     print("Personal skills:")
     todo_skills = []
-    for s in personal:
+    for s in env.discover_personal_skills():
         if s["name"] in served:
             print(f"  {s['name']}: already in warden, skipped")
         else:
@@ -103,7 +104,8 @@ def run_import(env, reg, now, ask) -> int:
 
     # 4. Suggest workflows; each one needs a yes.
     current = reg.workflows if isinstance(reg.workflows, dict) else {}
-    for name, kids in suggest_workflows(load_skills(reg.skill_dirs)).items():
+    skills = load_skills(reg.skill_dirs)
+    for name, kids in suggest_workflows(skills).items():
         if name in current:
             continue
         print(f"{name} wraps: {', '.join(kids)}")
@@ -116,7 +118,7 @@ def run_import(env, reg, now, ask) -> int:
             if not kids:
                 continue
         try:
-            current = validate_workflows({**current, name: kids})
+            current = validate_workflows({**current, name: kids}, skills)
         except ValueError as exc:
             print(f"  skipped: {exc}")
             continue
@@ -127,12 +129,5 @@ def run_import(env, reg, now, ask) -> int:
     # 5. Clean up.
     issues = C.find_issues(reg, env, load_skills(reg.skill_dirs), R.load_hooks(reg))
     print(C.render(issues))
-    run_id, _ = now()
-    for group in C.GROUPS:
-        if not any(i["group"] == group for i in issues):
-            continue
-        extra = " This deletes files permanently." if group == "backups" else ""
-        if (ask(f"Apply the {group} fixes?{extra} [y/N]: ", "n") or "n").lower() in ("y", "yes"):
-            for line in C.apply_group(group, reg, env, issues, f"{run_id}{group[0]}"):
-                print(f"  {line}")
+    C.apply_interactive(reg, env, issues, now()[0], ask)
     return 0

@@ -220,20 +220,12 @@ def _run_cleanup(args, reg, cenv, now, ask=None) -> int:
     print(C.render(issues))
     if not (args.apply and issues):
         return 0
-    run_id, _ = now()
-    for group in C.GROUPS:
-        if not any(i["group"] == group for i in issues):
-            continue
-        if not args.yes:
-            extra = " This deletes files permanently." if group == "backups" else ""
-            if (ask(f"Apply the {group} fixes?{extra} [y/N]: ", "n") or "n").lower() not in ("y", "yes"):
-                print(f"skipped {group}"); continue
-        for line in C.apply_group(group, reg, cenv, issues, f"{run_id}{group[0]}"):
-            print(f"  {line}")
+    C.apply_interactive(reg, cenv, issues, now()[0], ask, yes=args.yes)
     return 0
 
 
 def _run_workflow(args, reg) -> int:
+    from .catalog import load_skills
     from .visibility import validate_workflows
     sub = args.workflow_cmd
     if sub is None:
@@ -241,7 +233,7 @@ def _run_workflow(args, reg) -> int:
     current = reg.workflows if isinstance(reg.workflows, dict) else {}
     if sub == "set":
         try:
-            reg.workflows = validate_workflows({**current, args.name: args.children})
+            reg.workflows = validate_workflows({**current, args.name: args.children}, load_skills(reg.skill_dirs))
         except ValueError as exc:
             print(f"warden: {exc}", file=sys.stderr); return 2
         R.save_registry(reg)

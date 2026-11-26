@@ -117,7 +117,7 @@ def _workflows(reg=None) -> dict:
     warn, and never stop the server."""
     try:
         reg = _R.load_registry() if reg is None else reg
-        return _V.validate_workflows(reg.workflows)
+        return _V.validate_workflows(reg.workflows, SKILLS)
     except Exception as exc:
         _V._note(f"workflows ignored ({exc}); fix it with `warden workflow set` or `warden workflow remove`.")
         return {}
@@ -156,7 +156,9 @@ def use_skill(name: str) -> str:
     children = _V.children_of(name, _workflows(), SKILLS)
     if children:
         lines = ["", "---", "This workflow uses (hidden from search; load with use_skill):"]
-        lines += [f"- {c['name']}: {_V.first_sentence(c.get('description', ''))}".rstrip(": ") for c in children]
+        for c in children:
+            first = _V.first_sentence(c.get("description", ""))
+            lines.append(f"- {c['name']}" + (f": {first}" if first else ""))
         content = content.rstrip("\n") + "\n" + "\n".join(lines) + "\n"
     return content
 
@@ -236,7 +238,7 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
     if action == "set_workflows":
         # Replaces the whole block. No catalog rebuild and no CONFIG update:
         # search and route read the registry's workflows on every call.
-        reg.workflows = _V.validate_workflows(params.get("workflows"))
+        reg.workflows = _V.validate_workflows(params.get("workflows"), SKILLS)
         _R.save_registry(reg)
         return {"workflows": reg.workflows}
     if action == "register_mcp":

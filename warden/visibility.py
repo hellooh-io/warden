@@ -55,8 +55,12 @@ def resolve_names(skills: list[dict[str, Any]], names: list[str]):
     return found, missing, ambiguous
 
 
-def validate_workflows(block) -> dict[str, list[str]]:
-    """A normalized copy of a ``workflows`` block. Raises ``ValueError`` on a bad shape or a cycle."""
+def validate_workflows(block, skills=None) -> dict[str, list[str]]:
+    """A normalized copy of a ``workflows`` block. Raises ``ValueError`` on a bad shape or a cycle.
+
+    With ``skills``, names are also checked by the skill they resolve to, so
+    ``{"deploy": ["p:build"], "build": ["deploy"]}`` is a cycle when ``p:build`` is ``build``.
+    """
     if not isinstance(block, dict):
         raise ValueError("workflows must be an object of workflow name -> list of child skill names")
     out: dict[str, list[str]] = {}
@@ -67,6 +71,18 @@ def validate_workflows(block) -> dict[str, list[str]]:
             raise ValueError(f"workflows.{name} must be a list of skill names")
         out[name] = list(dict.fromkeys(children))  # order kept, duplicates dropped
     cycle = _find_cycle(out)
+    if cycle is None and skills:
+        by_path, label = {}, {}
+        for name in list(out) + [c for kids in out.values() for c in kids]:
+            hits = matches_for(skills, name)
+            key = hits[0].get("path") if hits else f"\0{name}"  # unresolved names stay distinct
+            label.setdefault(key, name)
+            by_path.setdefault(name, key)
+        graph: dict[str, list[str]] = {}
+        for name, kids in out.items():
+            graph.setdefault(by_path[name], []).extend(by_path[c] for c in kids)
+        cycle = _find_cycle(graph)
+        cycle = [label[k] for k in cycle] if cycle else None
     if cycle:
         raise ValueError(f"workflows has a cycle: {' -> '.join(cycle)}")
     return out
@@ -80,7 +96,7 @@ def _find_cycle(graph: dict[str, list[str]]):
         state[node] = 1
         for child in graph.get(node, []):
             if state.get(child) == 1:
-                return path[path.index(child):] + [child] if child in path else [node, child]
+                return path[path.index(child):] + [child]  # visiting means on the current path
             if state.get(child) is None:
                 got = walk(child, path + [child])
                 if got:

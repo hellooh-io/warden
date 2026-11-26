@@ -49,6 +49,13 @@ class WorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "cycle"):
             V.validate_workflows({"deploy": ["deploy"]})
 
+    def test_cycle_through_a_plugin_name_raises_with_skills(self):
+        block = {"deploy": ["pa:build"], "build": ["deploy"]}
+        V.validate_workflows(block)  # by name alone, no cycle
+        skills = [s for s in SKILLS if s["path"] != "/s/build/SKILL.md"]  # so build is pa's build
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            V.validate_workflows(block, skills)
+
     def test_bad_shapes_raise(self):
         for bad in ([], {"deploy": "build"}, {"deploy": [1]}, {"": ["x"]}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):

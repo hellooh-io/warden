@@ -41,6 +41,15 @@ class FeatureTests(_Base):
         add_plugin(self.home, "ref@m", hooks=command_hook("run ${user_config.token}"))
         self.assertIn("user_config", self.env.plugin_features("ref@m"))
 
+    def test_inert_dirs_pass_and_malformed_hooks_block(self):
+        add_plugin(self.home, "rep@m", files={"tests/t.py": "", "docs/x.md": "", "node_modules/a": ""})
+        self.assertEqual(self.env.plugin_features("rep@m"), {"skills"})
+        root = add_plugin(self.home, "bad@m", files={"hooks/hooks.json": "{nope"})
+        self.assertEqual(self.env.plugin_hooks("bad@m"), [])
+        self.assertIn("unknown:malformed hooks", self.env.plugin_features("bad@m"))
+        (root / "hooks" / "hooks.json").write_text("[]")
+        self.assertIn("unknown:malformed hooks", self.env.plugin_features("bad@m"))
+
     def test_marketplace_entry_can_add_components(self):
         add_plugin(self.home, "mp@mk")
         mk = self.home / ".claude" / "plugins" / "marketplaces" / "mk" / ".claude-plugin"
@@ -94,6 +103,11 @@ class ModeTests(_Base):
         plan = self.plan(["ok@m"])
         self.assertEqual(plan.disable_plugins, [])
         self.assertIn("settings.local.json", plan.refused[0])
+
+    def test_home_listed_as_a_project_is_not_an_override(self):
+        add_plugin(self.home, "ok@m")
+        (self.home / ".claude.json").write_text(json.dumps({"projects": {str(self.home): {}}}))
+        self.assertEqual(self.plan(["ok@m"]).disable_plugins, ["ok@m"])
 
     def test_skills_only_registers_and_keeps_the_plugin(self):
         add_plugin(self.home, "cmd@m", files={"commands/go.md": "go"})

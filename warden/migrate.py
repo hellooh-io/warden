@@ -125,7 +125,7 @@ def apply_migration(env: ClaudeEnv, reg: R.Registry, plan: MigrationPlan, run_id
     # to these snapshots, the hook copies are re-synced from them, and the Claude-side
     # actions roll back, so no failure leaves Claude-side changes without a manifest.
     cfg_snap, hooks_snap = _snapshot(reg.path), _snapshot(R.hooks_path(reg))
-    store = R.load_hooks(reg)
+    store = R.load_hooks(reg, strict=True)
     new_hooks = store["hooks"] + [h for h in plan.route_hooks if h not in store["hooks"]]
     actions, backups = [], {}
     try:
@@ -158,14 +158,15 @@ def apply_migration(env: ClaudeEnv, reg: R.Registry, plan: MigrationPlan, run_id
     except Exception:
         _put_back(reg.path, cfg_snap)
         _put_back(R.hooks_path(reg), hooks_snap)
-        fresh = R.load_registry(reg.path)  # the in-memory registry matches the file again
-        fresh.path = reg.path
-        reg.__dict__.update(fresh.__dict__)
+        reg.__dict__.update(R.load_registry(reg.path).__dict__)  # in memory matches the file again
         try:  # take out any copies this run wrote, back to the restored hooks.json
-            H.sync_hooks(env, R.load_hooks(reg), None, run_id,
+            H.sync_hooks(env, R.load_hooks(reg, strict=True), None, run_id,
                          extra_remove=[H.copy_entry(h, env.home) for h in new_hooks])
-        except Exception:
-            pass  # never mask the original failure
+        except Exception as sync_exc:  # never mask the original failure, but say what was left
+            import sys
+            print(f"warden: could not take this run's hook copies back out of {env.settings} "
+                  f"({sync_exc}); remove the {plan.disable_plugins} hook entries there by hand.",
+                  file=sys.stderr)
         _rollback(env, actions, best_effort=True)  # undo partial work, then propagate original
         raise
     return manifest
@@ -179,7 +180,7 @@ def restore(env: ClaudeEnv, reg: R.Registry, run_id) -> bool:
     # and re-sync. Copies come from what stays in hooks.json, so restoring runs out of
     # order never removes hooks another run still needs.
     disabled = {a["key"] for a in manifest["claude_actions"] if a.get("type") == "disable_plugin"}
-    store = R.load_hooks(reg)
+    store = R.load_hooks(reg, strict=True)
     store["hooks"] = [h for h in store["hooks"] if h.get("plugin") not in disabled]
     R.save_hooks(reg, H.sync_hooks(env, store, None, run_id))
     for name in manifest["registered"]["mcp_servers"]:

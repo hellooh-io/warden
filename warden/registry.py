@@ -49,7 +49,9 @@ def save_registry(reg: Registry) -> None:
 def hooks_path(reg) -> pathlib.Path:
     return reg.path.parent / "hooks.json"
 
-def load_hooks(reg) -> dict:
+def load_hooks(reg, strict=False) -> dict:
+    """``strict`` (every write path): a malformed file raises, since reading it as empty would
+    orphan the copies it lists in settings.json. Read-only callers get ``[]`` with a note."""
     p = hooks_path(reg)
     empty = {"hooks": [], "written": []}
     if not p.exists():
@@ -60,6 +62,8 @@ def load_hooks(reg) -> dict:
                 and isinstance(d.get("written", []), list)):
             raise ValueError("not an object of hooks/written lists")
     except ValueError as exc:  # JSONDecodeError is a ValueError
+        if strict:
+            raise ValueError(f"{p} is malformed ({exc}); fix or remove it before migrating") from exc
         print(f"warden: {p} is malformed ({exc}); reading it as no managed hooks.", file=sys.stderr)
         return empty
     return {"hooks": list(d.get("hooks", [])), "written": list(d.get("written", []))}

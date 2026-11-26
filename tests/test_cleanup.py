@@ -69,6 +69,8 @@ class ReportTests(_Base):
         got = self.issues()
         self.assertEqual([i["kind"] for i in got], ["duplicate", "removable_dir"])
         self.assertEqual(got[1]["dir"], str(b))
+        (b / "build" / "SKILL.md").write_text("---\nname: build\ndescription: other\n---\nanother build")
+        self.assertEqual(self.kinds(), ["duplicate"])  # same name, different skill: report only
 
     def test_native_leftovers_and_skills_only_never_flagged(self):
         _skill(self.env.skills_dir, "deploy")
@@ -76,6 +78,8 @@ class ReportTests(_Base):
         _skill(own, "deploy")
         self.reg.skill_dirs = [str(own)]
         self.assertEqual(self.kinds(), ["native_copy"])
+        (self.env.skills_dir / "deploy" / "SKILL.md").write_text("---\nname: deploy\n---\nmine, different")
+        self.assertEqual(self.kinds(), [])  # a different skill with the same name is never moved
         root = add_plugin(self.home, "p@m")
         self.reg.skill_dirs.append(str(root / "skills"))
         self.assertIn("native_plugin", self.kinds())
@@ -123,8 +127,10 @@ class ApplyTests(_Base):
         root = add_plugin(self.home, "cmd@m", files={"commands/go.md": "go"})
         self.reg.skill_dirs = [str(root / "skills")]
         done = C.apply_group("native", self.reg, self.env, self.issues(), "c1")
-        self.assertEqual(done, ["not migrated: cmd@m: has commands: use --skills-only or keep it native"])
+        self.assertEqual(done, ["not fully migrated: cmd@m: has commands: use --skills-only or keep it native",
+                                "recorded as skills-only (plugin stays enabled): cmd@m"])
         self.assertTrue(self.env.enabled_plugins()["cmd@m"])
+        self.assertNotIn("native_plugin", self.kinds())  # not flagged again
 
     def _cli(self, argv, answers):
         from warden.cli import build_parser, _run_cleanup

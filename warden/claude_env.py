@@ -21,6 +21,9 @@ _ROOT_DIRS = {"skills": "skills", "commands": "commands", "agents": "agents", "o
 _ROOT_FILES = {".mcp.json": "mcp", ".lsp.json": "lsp", "SKILL.md": "unknown:SKILL.md",
                "settings.json": "unknown:settings.json"}
 _DEFAULT_SKILLS = {"skills", "./skills", "skills/", "./skills/"}
+# Root dirs Claude Code never loads (repo furniture). Any other unrecognized dir still blocks.
+_INERT_DIRS = {"tests", "test", "docs", "doc", "examples", "example", "assets", "images", "img", "media",
+               "screenshots", "scripts", "src", "lib", "types", "node_modules", "dist", "benchmarks", "fixtures"}
 
 
 def plugin_data_dir(home, key) -> pathlib.Path:
@@ -145,16 +148,20 @@ class ClaudeEnv:
         root = pathlib.Path(root)
         out = []
         default = root / "hooks" / "hooks.json"
-        if default.exists():
-            out.append(self._read_json(default))
+        paths = [default] if default.exists() else []
         decl = manifest.get("hooks")
-        for item in ([decl] if isinstance(decl, (str, dict)) else decl or []):
+        for item in ([decl] if isinstance(decl, (str, dict)) else decl if isinstance(decl, list) else []):
             if isinstance(item, dict):
                 out.append(item)
             elif isinstance(item, str):
                 path = (root / item).resolve()
                 if path != default.resolve() and path.exists():
-                    out.append(self._read_json(path))
+                    paths.append(path)
+        for path in paths:
+            try:
+                out.append(self._read_json(path))
+            except (ValueError, OSError):
+                out.append(None)  # plugin_features reports it; plugin_hooks skips it
         return out
 
     def plugin_hooks(self, key) -> list[dict]:
@@ -164,6 +171,8 @@ class ClaudeEnv:
             return []
         out = []
         for src in self._hook_sources(root, self.plugin_manifest(root)):
+            if not isinstance(src, dict):
+                continue
             events = src.get("hooks") if isinstance(src.get("hooks"), dict) else src
             for event, groups in (events or {}).items():
                 if not isinstance(groups, list):
@@ -201,6 +210,8 @@ class ClaudeEnv:
         manifest = self.plugin_manifest(root)
         hooks = self.plugin_hooks(key)
         hook_text = json.dumps([h["hook"] for h in hooks])
+        if any(not isinstance(src, dict) for src in self._hook_sources(root, manifest)):
+            feats.add("unknown:malformed hooks")
         for k, v in manifest.items():
             if k in _MANIFEST_META:
                 continue
@@ -223,7 +234,8 @@ class ClaudeEnv:
                 elif name in _ROOT_DIRS:
                     if any(child.iterdir()):
                         feats.add(_ROOT_DIRS[name])
-                elif not name.startswith(".") and f"${{CLAUDE_PLUGIN_ROOT}}/{name}" not in hook_text:
+                elif (not name.startswith(".") and name not in _INERT_DIRS
+                      and f"${{CLAUDE_PLUGIN_ROOT}}/{name}" not in hook_text):
                     feats.add(f"unknown:{name}/")  # a dir a copied hook script uses is carried with it
             elif name in _ROOT_FILES:
                 feats.add(_ROOT_FILES[name])
@@ -246,9 +258,12 @@ class ClaudeEnv:
         """Project or local settings files that set ``enabledPlugins[key]`` true (from the
         ``projects`` keys in ~/.claude.json): disabling only the user setting would not stop it."""
         out = []
+        user = self.settings.resolve()
         for proj in (self._read_json(self.claude_json).get("projects") or {}):
             for name in ("settings.json", "settings.local.json"):
                 p = pathlib.Path(proj) / ".claude" / name
+                if p.resolve() == user:  # the home dir listed as a project: that is the user file itself
+                    continue
                 try:
                     if (self._read_json(p).get("enabledPlugins") or {}).get(key) is True:
                         out.append(str(p))

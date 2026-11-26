@@ -48,6 +48,12 @@ def backup_dir(reg) -> pathlib.Path:
     return reg.path.parent / "backups"
 
 
+def _all_copied(mine, others) -> bool:
+    """Every skill in ``mine`` has a same-name, same-content copy in ``others``."""
+    have = {(s["name"], s.get("content")) for s in others}
+    return all((s["name"], s.get("content")) in have for s in mine)
+
+
 def _referenced_backups(manifests) -> set:
     out = set()
     for m in manifests:
@@ -109,17 +115,18 @@ def find_issues(reg, env, skills, hooks, keep: int = 5) -> list[dict]:
         paths = [s["path"] for s in skills if s["name"] == name]
         add("duplicates", "duplicate", f"skill '{name}' is in several dirs: {', '.join(paths)}", name=name,
             paths=paths)
-    dup_names = set(ambiguous)
     for d in reg.skill_dirs:
-        mine = load_skills([d])
-        if mine and all(s["name"] in dup_names for s in mine):
-            add("duplicates", "removable_dir", f"every skill in {d} is also elsewhere: unregister it", dir=d)
+        mine, rest = load_skills([d]), load_skills([x for x in reg.skill_dirs if _resolved(x) != _resolved(d)])
+        if mine and _all_copied(mine, rest):
+            add("duplicates", "removable_dir", f"every skill in {d} has an identical copy elsewhere: "
+                "unregister it", dir=d)
 
     # -- native leftovers -----------------------------------------------------
     native_root = _resolved(env.skills_dir)
-    served = {s["name"] for s in skills if not _resolved(s["path"]).startswith(native_root + "/")}
+    served = [s for s in skills if not _resolved(s["path"]).startswith(native_root + "/")]
     for s in env.discover_personal_skills():
-        if s["name"] in served:
+        native = {"name": s["name"], "content": pathlib.Path(s["skill_md"]).read_text(encoding="utf-8")}
+        if _all_copied([native], served):  # same name and same SKILL.md: a leftover, not a different skill
             add("native", "native_copy", f"personal skill '{s['name']}' is in ~/.claude/skills and in warden: "
                 "move the native copy to the backups", name=s["name"])
     registered = {_resolved(d) for d in reg.skill_dirs}
@@ -167,7 +174,7 @@ def _repoint(reg, env, issues, run_id) -> list[str]:
                 sd = m.get("registered", {}).get("skill_dirs", [])
                 m["registered"]["skill_dirs"] = [new if _resolved(d) == old else d for d in sd]
             done.append(i["message"])
-    store = R.load_hooks(reg)
+    store = R.load_hooks(reg, strict=True)
     changed = False
     for i in issues:
         if i["kind"] == "repoint_hooks":
@@ -178,8 +185,22 @@ def _repoint(reg, env, issues, run_id) -> list[str]:
             done.append(i["message"])
     R.save_registry(reg)
     if changed:
-        R.save_hooks(reg, H.sync_hooks(env, store, backup_dir(reg), run_id))
+        R.save_hooks(reg, H.sync_hooks(env, store, None, run_id))  # touches only warden's own copies
     return done
+
+
+def apply_interactive(reg, env, issues, run_id, ask, yes=False) -> None:
+    """Ask once per group with findings (``yes`` skips the asking), then fix it."""
+    for group in GROUPS:
+        if not any(i["group"] == group for i in issues):
+            continue
+        if not yes:
+            extra = " This deletes files permanently." if group == "backups" else ""
+            if (ask(f"Apply the {group} fixes?{extra} [y/N]: ", "n") or "n").lower() not in ("y", "yes"):
+                print(f"skipped {group}")
+                continue
+        for line in apply_group(group, reg, env, issues, f"{run_id}{group[0]}"):
+            print(f"  {line}")
 
 
 def apply_group(group, reg, env, issues, run_id) -> list[str]:
@@ -204,8 +225,7 @@ def apply_group(group, reg, env, issues, run_id) -> list[str]:
             if i["kind"] != "removable_dir":
                 continue
             rest = load_skills([d for d in reg.skill_dirs if _resolved(d) != _resolved(i["dir"])])
-            names = {s["name"] for s in rest}
-            if all(s["name"] in names for s in load_skills([i["dir"]])):  # still covered once it is gone
+            if _all_copied(load_skills([i["dir"]]), rest):  # still covered once it is gone
                 R.remove(reg, "skill", i["dir"])
                 done.append(f"unregistered {i['dir']}")
         R.save_registry(reg)
@@ -228,11 +248,16 @@ def apply_group(group, reg, env, issues, run_id) -> list[str]:
         keys = [i["plugin"] for i in mine if i["kind"] == "native_plugin"]
         if keys:  # only through plan_migration, so the full-migration guard applies
             plan = M.plan_migration(env, reg, {"mcp": [], "plugins": keys, "personal_skills": []})
-            done += [f"not migrated: {r}" for r in plan.refused]
+            done += [f"not fully migrated: {r}" for r in plan.refused]
             if plan.disable_plugins:
                 pid = f"{run_id}p"
                 M.apply_migration(env, reg, plan, pid, "")
                 done.append(f"fully migrated {', '.join(plan.disable_plugins)} (restore with: warden restore --id {pid})")
+            kept = [k for k in keys if k not in plan.disable_plugins]
+            if kept:  # refused: record them as skills-only, so they stop showing as leftovers
+                reg.skills_only_plugins.extend(k for k in kept if k not in reg.skills_only_plugins)
+                R.save_registry(reg)
+                done.append(f"recorded as skills-only (plugin stays enabled): {', '.join(kept)}")
     elif group == "backups":
         drop = {i["id"] for i in mine if i["kind"] == "old_manifest"}
         keep = [m for m in reg.migrations if m.get("id") not in drop]
