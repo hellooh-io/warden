@@ -187,6 +187,8 @@ const FILL = 'rgba(120,120,128,0.32)'
 const GROUP = 'rgba(120,120,128,0.10)'
 const EDGE = 'rgba(120,120,128,0.22)'
 const SELECTED = 'rgba(255,255,255,0.18)'
+// 'transparent' as a border color draws white on the desktop app; a zero-alpha color draws nothing.
+const CLEAR = 'rgba(0,0,0,0)'
 
 const switchSvg = (isOn: boolean, isDim: boolean) =>
   `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="24" viewBox="0 0 40 24" opacity="${isDim ? 0.45 : 1}">` +
@@ -240,8 +242,8 @@ function segmented({ Box, Text, Button }: Els, key: string, options: readonly (r
           <Box
             key={`seg-${key}-${id}`}
             borderStyle="round"
-            borderColor={isChosen ? EDGE : 'transparent'}
-            backgroundColor={isChosen ? SELECTED : 'transparent'}
+            borderColor={isChosen ? SELECTED : CLEAR}
+            backgroundColor={isChosen ? SELECTED : CLEAR}
             paddingX={small ? 1 : 2}
           >
             {isChosen || !pick ? (
