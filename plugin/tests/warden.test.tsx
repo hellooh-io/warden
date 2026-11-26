@@ -1,5 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
+import { fromMermaid, toMermaid } from '../hooks/register'
+
 const PANE = {
   plugin: 'warden',
   component: 'Pane',
@@ -95,10 +97,9 @@ test('Make workflow, then Add, keeps a step out of the model\'s skill list and t
   await ui.press({ key: 'tab-workflows' })
   await ui.press({ key: 'make' })
   await ui.press({ key: 'make-alpha:scoping' })
-  await ui.press({ key: 'add-alpha:plan' })
+  await ui.input({ key: 'mermaid-alpha:scoping', text: 'flowchart LR\n  a([scoping]) -->|1| b[plan]' })
   expect(calls).toContainEqual(['workflow', 'set', 'alpha:scoping', 'alpha:plan'])
-  await ui.press({ key: 'done' })
-  expect((await ui.find({ type: 'Text', text: /^Step · out of context$/ }))?.text).toBe('Step · out of context')
+  expect(calls).toContainEqual(['workflow', 'kind', 'alpha:scoping', 'sequence'])
   await ui.unmount()
 
   const base = { description: 'd', isHidden: false, immediate: false, provider: { plugin: 'alpha', tier: 'user' } } as const
@@ -162,4 +163,24 @@ test('a warden command that will not run says so', async ($, on) => {
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect((await ui.find({ type: 'Text', text: /could not run/ }))?.text).toBe('warden could not run')
   await ui.unmount()
+})
+
+test('Mermaid round-trips a router with a nested sequence', async () => {
+  const sk = (name: string, extra = {}) => ({ kind: 'skill' as const, name, plugin: 'h@m', ref: `h:${name}`, state: 'native' as const, ...extra })
+  const skills = [
+    sk('building', { runs: 'one', children: ['h:executing-plans', 'h:shipping-plans'] }),
+    sk('executing-plans'),
+    sk('shipping-plans', { runs: 'all', children: ['h:sandboxing-sessions', 'h:executing-plans'] }),
+    sk('sandboxing-sessions'),
+  ]
+  const byRef = new Map(skills.map(s => [s.ref, s]))
+  const text = toMermaid(skills[0]!, byRef)
+  expect(text).toContain('n0{building}')
+  const back = fromMermaid(text, skills, 'h@m')
+  expect([...back.workflows]).toEqual([
+    ['h:building', ['h:executing-plans', 'h:shipping-plans']],
+    ['h:shipping-plans', ['h:sandboxing-sessions', 'h:executing-plans']],
+  ])
+  expect([...back.routers]).toEqual(['h:building'])
+  expect(fromMermaid('flowchart LR\n  a[x] --> b[nope]', skills).unknown).toEqual(['x', 'nope'])
 })

@@ -636,15 +636,18 @@ native plugin's skill moves the whole plugin behind warden (and hides that one
 skill), and picking Native moves the whole plugin back. An MCP server picks Native or Warden.
 A warden skill also picks On demand or At session start (auto-start).
 
-**Workflows** tab: each workflow with its steps under it. A skill may be a step
-of several workflows, and a workflow a step of another (drawn deeper). **Make
-workflow** asks for the skill that runs the others; **Edit** shows **Add** and
-**Remove** on the other skills (`warden workflow set` underneath). A step stays
-native, so nothing breaks, but the mod keeps it out of the skill listing the
-model reads (a `prompt.attachment` hook on `skill_listing`), which is what saves
-context. When the workflow itself loads (`/team:scoping`, say), a
-`skill.prompt` hook appends its steps with their descriptions and tells Claude
-to load each by name with the Skill tool, so the workflow runs as before.
+**Workflows** tab: each workflow drawn as a Mermaid flowchart. **Edit** (or
+**Make workflow**, then a skill) opens its Mermaid source; Save reads it back:
+every node with arrows out is a workflow, its steps the arrows' targets in the
+order their labels number (`a -->|1| b`), and a decision node `{name}` runs one of
+its steps (a router) while any other runs them in order (`warden workflow set`
+and `warden workflow kind` underneath). Every label must name a skill
+(`plugin:name` or a bare name), or nothing is saved. A step stays native, so
+nothing breaks, but the mod keeps it out of the skill listing the model reads (a
+`prompt.attachment` hook on `skill_listing`), which is what saves context. When
+the workflow itself loads (`/team:scoping`, say), a `skill.prompt` hook
+appends its steps with their descriptions and tells Claude to load each by name
+with the Skill tool, so the workflow runs as before.
 
 **Skills** tab: one switch per skill, whether it shows in the `/` menu (a
 `command.describe` hook). A workflow's step is hidden by default; any skill can

@@ -1,5 +1,5 @@
 import { atom, read, update } from 'claude-code'
-import type { Elements, EngineInterface, Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 
 import type { Warden, WardenItem, WardenOutcome, WardenPlace, WardenStatus, WardenSuggestion } from '../types'
 
@@ -237,20 +237,17 @@ export const register: Register = (on, options) => {
   })
 
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
-    const resolved = $.ui.resolve(e)
-    const { Box, Text, Button, Select } = resolved
-    const Svg = e.surface !== 'terminal' && 'Svg' in resolved ? (resolved.Svg as SvgEl) : undefined
+    const { Box, Text, Button, Select, Input, Markdown } = $.ui.resolve(e)
     return (
       <Box flexDirection="column" gap={1} width={e.props.bodyColumns} paddingX={2} paddingY={1}>
-        {await wardenView($, { Box, Text, Button, Select, Svg })}
+        {await wardenView($, { Box, Text, Button, Select, Input, Markdown })}
       </Box>
     )
   })
 }
 
 // Native controls only: the desktop app draws Button and Select as its own macOS controls.
-type SvgEl = Elements['desktop']['Svg']
-type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button' | 'Select'> & { Svg?: SvgEl }
+type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | 'Button' | 'Select' | 'Input' | 'Markdown'>
 
 async function moveFromPane($: EngineInterface, item: WardenItem, to: WardenPlace) {
   await update($, busy, () => `${item.kind}:${item.name}`)
@@ -413,117 +410,117 @@ async function listView($: EngineInterface, els: Els, status: WardenStatus, kind
   return card(els, '', '', items.map(i => itemRow($, els, i, running)))
 }
 
-type GNode = { ref: string; label: string; runs?: 'one' | 'all'; kids: GNode[] }
-/** A laid-out piece of a left-to-right flowchart: size, its main line's height, and how to draw it. */
-type Laid = { w: number; h: number; mid: number; draw: (x: number, y: number) => string }
-
-const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-const BOX_H = 44
-const GAP = 40
-
-/** A labelled box, wrapped onto two lines when long; `pill` for the start and end. */
-function shape(label: string, kind: 'box' | 'pill'): Laid {
-  const words = label.split(/(?<=-)/)
-  const lines = label.length > 16 && words.length > 1 ? [words.slice(0, Math.ceil(words.length / 2)).join(''), words.slice(Math.ceil(words.length / 2)).join('')] : [label]
-  const w = Math.max(kind === 'pill' ? 96 : 118, Math.max(...lines.map(l => l.length)) * 7.4 + 28)
-  return {
-    w,
-    h: BOX_H,
-    mid: BOX_H / 2,
-    draw: (x, y) =>
-      `<rect x="${x}" y="${y}" width="${w}" height="${BOX_H}" rx="${kind === 'pill' ? BOX_H / 2 : 6}" class="${kind}"/>` +
-      lines.map((l, i) => `<text x="${x + w / 2}" y="${y + BOX_H / 2 + (i - (lines.length - 1) / 2) * 14}" class="label">${esc(l)}</text>`).join(''),
+/**
+ * A workflow as Mermaid: the workflow a stadium, a step that runs ONE of its steps a decision `{}`, any
+ * other workflow a box; each edge numbered with its step's order. What `fromMermaid` reads back.
+ */
+export function toMermaid(root: WardenItem, byRef: Map<string, WardenItem>): string {
+  const ids = new Map<string, string>()
+  const lines = ['flowchart LR']
+  const idOf = (i: WardenItem) => {
+    const ref = i.ref ?? i.name
+    if (!ids.has(ref)) {
+      const id = `n${ids.size}`
+      ids.set(ref, id)
+      const label = bare(ref)
+      lines.push(`  ${id}${i === root ? `([${label}])` : i.runs === 'one' ? `{${label}}` : `[${label}]`}`)
+    }
+    return ids.get(ref) ?? ''
   }
-}
-
-const arrow = (x1: number, y1: number, x2: number, y2: number) => `<path d="M${x1} ${y1} H${x2 - 1}" class="edge" marker-end="url(#arrow)"/>`.replace(`H${x2 - 1}`, y1 === y2 ? `H${x2 - 1}` : `V${y2} H${x2 - 1}`)
-
-/** Pieces side by side on one main line, joined by arrows. */
-function chain(parts: Laid[]): Laid {
-  const mid = Math.max(...parts.map(p => p.mid))
-  const below = Math.max(...parts.map(p => p.h - p.mid))
-  const w = parts.reduce((a, p) => a + p.w, 0) + GAP * (parts.length - 1)
-  return {
-    w,
-    h: mid + below,
-    mid,
-    draw: (x, y) => {
-      let out = ''
-      let at = x
-      parts.forEach((p, i) => {
-        if (i) out += arrow(at - GAP, y + mid, at, y + mid)
-        out += p.draw(at, y + mid - p.mid)
-        at += p.w + GAP
-      })
-      return out
-    },
+  const seen = new Set<string>()
+  const walk = (i: WardenItem) => {
+    const ref = i.ref ?? i.name
+    if (seen.has(ref)) return
+    seen.add(ref)
+    const from = idOf(i)
+    ;(i.children ?? []).forEach((c, n) => {
+      const kid = byRef.get(c)
+      if (!kid) return
+      lines.push(`  ${from} -->|${n + 1}| ${idOf(kid)}`)
+      walk(kid)
+    })
   }
+  walk(root)
+  if (root.runs === 'one') lines.splice(1, 1, `  ${ids.get(root.ref ?? root.name)}{${bare(root.ref ?? root.name)}}`)
+  return lines.join('\n')
 }
 
-/** A decision: a diamond whose branches stack to its right, then meet again on the main line. */
-function fork(branches: Laid[], ask: string): Laid {
-  const D = 70
-  const gapY = 22
-  const lead = 34
-  const tail = 26
-  const stack = branches.reduce((a, b) => a + b.h, 0) + gapY * (branches.length - 1)
-  const bw = Math.max(...branches.map(b => b.w))
-  const h = Math.max(stack, D)
-  const mid = h / 2
-  return {
-    w: D + lead + bw + tail,
-    h,
-    mid,
-    draw: (x, y) => {
-      const cy = y + mid
-      let out = `<path d="M${x + D / 2} ${cy - D / 2} L${x + D} ${cy} L${x + D / 2} ${cy + D / 2} L${x} ${cy} Z" class="decision"/>`
-      out += `<text x="${x + D / 2}" y="${cy}" class="small">${esc(ask)}</text>`
-      const bx = x + D + lead
-      const merge = bx + bw + tail
-      let top = y + (h - stack) / 2
-      branches.forEach((b, i) => {
-        const by = top + b.mid
-        const fromX = by < cy - 1 ? x + D / 2 : by > cy + 1 ? x + D / 2 : x + D
-        const fromY = by < cy - 1 ? cy - D / 2 : by > cy + 1 ? cy + D / 2 : cy
-        out += `<path d="M${fromX} ${fromY} V${by} H${bx - 1}" class="edge" marker-end="url(#arrow)"/>`
-        out += `<text x="${bx - lead / 2 - 4}" y="${by - 7}" class="small">${i + 1}</text>`
-        out += b.draw(bx, top)
-        out += `<path d="M${bx + b.w} ${by} H${merge} V${cy}" class="edge"/>`
-        top += b.h + gapY
-      })
-      return out
-    },
+/**
+ * Reads a Mermaid flowchart back into workflows: each node with outgoing edges is a workflow whose
+ * steps are its edge targets (ordered by a numeric edge label, else as written), a `{}` node a router.
+ * Labels name skills by `plugin:name` or a bare name.
+ */
+export function fromMermaid(text: string, skills: WardenItem[], prefer?: string | null) {
+  const nodes = new Map<string, { label: string; decision: boolean }>()
+  const edges: { from: string; to: string; order: number; at: number }[] = []
+  const node = /^\s*([A-Za-z_][\w-]*)\s*(?:(\(\[|\[\[|\[|\{\{|\{|\(\(|\()\s*"?([^\]\}\)"]+?)"?\s*(?:\]\)|\]\]|\]|\}\}|\}|\)\)|\)))?\s*$/
+  const read = (part: string) => {
+    const m = node.exec(part)
+    if (!m || !m[1]) return null
+    const id = m[1]
+    if (m[3]) nodes.set(id, { label: m[3].trim(), decision: (m[2] ?? '').startsWith('{') })
+    else if (!nodes.has(id)) nodes.set(id, { label: id, decision: false })
+    return id
   }
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || /^(flowchart|graph|%%|classDef|class |style |subgraph|end$)/.test(line)) continue
+    const parts = line.split(/\s*-{2,}>\s*(?:\|\s*([^|]*?)\s*\|\s*)?/)
+    // split keeps captured labels at odd places: [node, label, node, label, node...]
+    let prev: string | null = read(parts[0] ?? '')
+    for (let k = 1; k + 1 < parts.length; k += 2) {
+      const next = read(parts[k + 1] ?? '')
+      if (prev && next) edges.push({ from: prev, to: next, order: Number(parts[k]) || Infinity, at: edges.length })
+      prev = next
+    }
+  }
+  const refOfLabel = (label: string) => {
+    const hits = skills.filter(s => s.ref === label || s.name === label || bare(s.ref ?? s.name) === label)
+    const best = hits.find(s => s.plugin && s.plugin === prefer) ?? hits[0]
+    return best ? (best.ref ?? best.name) : null
+  }
+  const workflows = new Map<string, string[]>()
+  const routers = new Set<string>()
+  const unknown = new Set<string>()
+  const refs = new Map<string, string>()
+  for (const [id, n] of nodes) {
+    const ref = refOfLabel(n.label)
+    if (ref) refs.set(id, ref)
+    else unknown.add(n.label)
+  }
+  for (const [id, n] of nodes) {
+    const out = edges.filter(e => e.from === id).sort((x, y) => x.order - y.order || x.at - y.at)
+    const ref = refs.get(id)
+    if (!ref || out.length === 0) continue
+    workflows.set(ref, out.map(e => refs.get(e.to)).filter((r): r is string => !!r))
+    if (n.decision) routers.add(ref)
+  }
+  return { workflows, routers, nodes: new Set(refs.values()), unknown: [...unknown] }
 }
 
-/** A workflow step: a sequence chains its stages after it; a router forks into them. */
-function flow(n: GNode): Laid {
-  const me = shape(n.label, 'box')
-  if (n.kids.length === 0) return me
-  const kids = n.kids.map(flow)
-  return n.runs === 'one' ? chain([me, fork(kids, 'one of')]) : chain([me, ...kids])
-}
-
-function graphSvg(root: GNode): { source: string; w: number; h: number } {
-  const kids = root.kids.map(flow)
-  const body = root.runs === 'one' ? [fork(kids, 'one of')] : kids
-  const g = chain([shape(root.label, 'pill'), ...body, shape('Done', 'pill')])
-  const w = Math.ceil(g.w + 16)
-  const h = Math.ceil(g.h + 16)
-  const font = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif"
-  const style =
-    `.box,.pill,.decision{fill:#F6B5A6;stroke:none}` +
-    `.label{font:500 12px ${font};fill:#2b1712;text-anchor:middle;dominant-baseline:central}` +
-    `.small{font:500 10.5px ${font};fill:#2b1712;text-anchor:middle;dominant-baseline:central}` +
-    `.edge{fill:none;stroke:#8e8e93;stroke-width:1.3}` +
-    `#arrow path{fill:#8e8e93}`
-  const source =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">` +
-    `<style>${style}</style>` +
-    `<defs><marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z"/></marker></defs>` +
-    g.draw(8, 8) +
-    `</svg>`
-  return { source, w, h }
+async function saveMermaid($: EngineInterface, text: string, root: WardenItem, skills: WardenItem[]) {
+  const parsed = fromMermaid(text, skills, root.plugin)
+  if (parsed.unknown.length) {
+    $.ui.toast(`Not saved: no skill named ${parsed.unknown.join(', ')}`)
+    return
+  }
+  if (parsed.workflows.size === 0) {
+    $.ui.toast('Not saved: draw at least one edge, like a --> b')
+    return
+  }
+  // A workflow drawn with no edges now, but which had steps, stops being one.
+  for (const ref of parsed.nodes) {
+    const had = skills.find(s => (s.ref ?? s.name) === ref)?.children?.length
+    if (had && !parsed.workflows.has(ref)) await $.warden.setSteps({ workflow: ref, steps: [] })
+  }
+  for (const [ref, steps] of parsed.workflows) {
+    await $.warden.setSteps({ workflow: ref, steps })
+    await $.warden.setKind({ workflow: ref, kind: parsed.routers.has(ref) ? 'router' : 'sequence' })
+  }
+  await update($, editing, () => '')
+  await update($, rev, n => n + 1)
+  $.ui.invalidate('command.describe')
+  $.ui.toast(`Saved ${parsed.workflows.size} workflow${parsed.workflows.size === 1 ? '' : 's'}`)
 }
 
 /** A skill's ref, the name warden and the / menu know it by. */
@@ -534,7 +531,7 @@ const refOf = (i: WardenItem) => i.ref ?? i.name
  * another (drawn deeper). Make workflow picks the skill to turn into one; Edit shows Add / Remove.
  */
 async function workflowsView($: EngineInterface, els: Els, status: WardenStatus) {
-  const { Box, Text, Button, Svg } = els
+  const { Box, Text, Button, Input, Markdown } = els
   const running = await read($, busy)
   const edit = await read($, editing)
   const isMaking = await read($, making)
@@ -596,29 +593,17 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
 
   if (edit) {
     const row = byRef.get(edit)
-    const steps = editSteps.map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
-    const toggle = (i: WardenItem, isStep: boolean) => (
-      <Button key={`${isStep ? 'remove' : 'add'}-${refOf(i)}`} label={isStep ? 'Remove' : 'Add'} variant={isStep ? 'secondary' : 'primary'}
-        onPress={() => setStepsFromPane($, edit, isStep ? editSteps.filter(c => c !== refOf(i)) : [...editSteps, refOf(i)])} />
-    )
+    if (!row) return <Text dimColor>{`${edit} is not a skill warden lists.`}</Text>
+    const source = row.children?.length ? toMermaid(row, byRef) : `flowchart LR\n  n0([${bare(edit)}]) -->|1| n1[step-skill]`
     return (
-      <Box flexDirection="column" gap={2}>
-        <Box key="toolbar" flexDirection="row" alignItems="center" gap={2}>
-          <Text weight="semibold" wrap="wrap">{`Editing ${bare(edit)}: Add the skills it runs. Its steps leave the model's skill list and still load when it calls them.`}</Text>
-          <Button
-            key="kind"
-            label={row?.runs === 'one' ? 'Runs one of them' : 'Runs them in order'}
-            onPress={async () => {
-              await $.warden.setKind({ workflow: edit, kind: row?.runs === 'one' ? 'sequence' : 'router' })
-              await update($, rev, n => n + 1)
-            }}
-          />
-          <Button key="done" label="Done" variant="primary" onPress={() => update($, editing, () => '')} />
+      <Box flexDirection="column" gap={1}>
+        <Text size="footnote" dimColor wrap="wrap">
+          Edit as Mermaid. Each arrow is a step, numbered by order. A {'{'}decision{'}'} node runs one of its steps; any other runs them in order. Labels are skill names (plugin:name or bare).
+        </Text>
+        <Input key={`mermaid-${edit}`} value={source} rows={Math.min(16, source.split('\n').length + 2)} submitLabel="Save" onSubmit={v => saveMermaid($, v, row, skills)} />
+        <Box flexDirection="row" gap={1}>
+          <Button key="cancel-edit" label="Cancel" onPress={() => update($, editing, () => '')} />
         </Box>
-        {card(els, 'steps', `${bare(edit)} runs`, steps.length ? steps.map(i => itemRow($, els, i, running, { hint: hintOf(i), extra: toggle(i, true), noPicker: true })) : [<Text key="none" dimColor>No steps yet.</Text>])}
-        <Text size="caption" dimColor weight="medium">ADD STEPS</Text>
-        {grouped(skills.filter(s => refOf(s) !== edit && !above.has(refOf(s)) && !editSteps.includes(refOf(s))), 'add', i => toggle(i, false))}
-        {row ? null : <Text dimColor>{`${edit} is not a skill warden lists.`}</Text>}
       </Box>
     )
   }
@@ -641,14 +626,6 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
       ) : (
         tops.map(w => {
           const edit = <Button key={`edit-${refOf(w)}`} label="Edit" onPress={() => update($, editing, () => refOf(w))} />
-          if (!Svg) return card(els, `wf-${refOf(w)}`, '', tree(w, 0, new Set(), i => (i === w ? edit : null)))
-          const toNode = (i: WardenItem, path: Set<string>): GNode => {
-            const ref = refOf(i)
-            const next = new Set(path).add(ref)
-            const kids = path.has(ref) ? [] : (i.children ?? []).map(c => byRef.get(c)).filter((c): c is WardenItem => !!c)
-            return { ref, label: titleOf(i).name, runs: i.runs, kids: kids.map(k => toNode(k, next)) }
-          }
-          const g = graphSvg(toNode(w, new Set()))
           return card(els, `wf-${refOf(w)}`, '', [
             <Box key="head" flexDirection="row" alignItems="center" gap={2}>
               <Box flexDirection="column" flexGrow={1} flexShrink={1}>
@@ -659,7 +636,7 @@ async function workflowsView($: EngineInterface, els: Els, status: WardenStatus)
               </Box>
               {edit}
             </Box>,
-            <Svg key="graph" source={g.source} alt={`${titleOf(w).name} workflow graph`} />,
+            <Markdown key="graph" text={'```mermaid\n' + toMermaid(w, byRef) + '\n```'} />,
           ])
         })
       )}
