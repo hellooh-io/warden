@@ -184,8 +184,9 @@ type Els = Pick<ReturnType<EngineInterface['ui']['resolve']>, 'Box' | 'Text' | '
 // grouped backgrounds, so the pane reads right on a light or a dark theme.
 const GREEN = '#34C759'
 const FILL = 'rgba(120,120,128,0.32)'
-const GROUP = 'rgba(120,120,128,0.10)'
-const EDGE = 'rgba(120,120,128,0.22)'
+// Liquid Glass: panels of low-alpha white with a thin bright edge.
+const GROUP = 'rgba(255,255,255,0.045)'
+const EDGE = 'rgba(255,255,255,0.12)'
 const SELECTED = 'rgba(255,255,255,0.18)'
 // 'transparent' as a border color draws white on the desktop app; a zero-alpha color draws nothing.
 const CLEAR = 'rgba(0,0,0,0)'
@@ -227,25 +228,57 @@ function toggle({ Box, Text, Button, Svg }: Els, key: string, label: string, isO
   )
 }
 
-/** A segmented control: a rounded track, the chosen segment a raised rounded pill. */
-function segmented({ Box, Text, Button }: Els, key: string, options: readonly (readonly [string, string])[], chosen: string, pick?: (id: string) => unknown, small = false) {
+const FONT = "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', system-ui, sans-serif"
+
+/**
+ * The chosen segment: a Liquid Glass capsule (translucent body, bright rim lit from above, soft
+ * shadow) with its label. With `fill` it has no viewBox and spans its slot (`width="100%"`), so the
+ * capsule fills its section; otherwise it is sized to the label.
+ */
+const glassPillSvg = (label: string, small: boolean, fill: boolean) => {
+  const size = small ? 12 : 14
+  const h = small ? 24 : 32
+  const r = h / 2 - 1
+  const w = fill ? '100%' : String(Math.round(label.length * size * 0.58 + (small ? 24 : 36)))
+  const inner = fill ? 'calc(100% - 2px)' : String(Number(w) - 2)
   return (
-    <Box key={`seg-${key}`} flexDirection="row" alignItems="center" backgroundColor={FILL} borderStyle="round" borderColor={FILL}>
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h + 4}">` +
+    `<defs>` +
+    `<linearGradient id="body" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.30"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.12"/></linearGradient>` +
+    `<linearGradient id="rim" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.85"/><stop offset="0.5" stop-color="#ffffff" stop-opacity="0.15"/><stop offset="1" stop-color="#ffffff" stop-opacity="0.35"/></linearGradient>` +
+    `<linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff" stop-opacity="0.35"/><stop offset="1" stop-color="#ffffff" stop-opacity="0"/></linearGradient>` +
+    `</defs>` +
+    `<rect x="1.5" y="3" width="${inner}" height="${h}" rx="${r}" fill="#000000" fill-opacity="0.28"/>` +
+    `<rect x="1" y="1" width="${inner}" height="${h}" rx="${r}" fill="url(#body)" stroke="url(#rim)" stroke-width="1"/>` +
+    `<rect x="${r / 2}" y="2.5" width="${fill ? `calc(100% - ${r}px)` : Number(w) - r}" height="${h * 0.42}" rx="${h * 0.21}" fill="url(#sheen)"/>` +
+    `<text x="50%" y="${1 + h / 2}" dominant-baseline="central" text-anchor="middle" font-family="${FONT}" font-size="${size}" font-weight="600" fill="#ffffff">${label}</text>` +
+    `</svg>`
+  )
+}
+
+/**
+ * A segmented control on a frosted track; the chosen segment is a glass capsule where the surface
+ * draws SVG. With `fill` the track spans the width and each option takes an equal section.
+ */
+function segmented({ Box, Text, Button, Svg }: Els, key: string, options: readonly (readonly [string, string])[], chosen: string, pick?: (id: string) => unknown, small = false, fill = false) {
+  return (
+    <Box key={`seg-${key}`} flexDirection="row" alignItems="center" width={fill ? '100%' : undefined} backgroundColor="rgba(255,255,255,0.06)" borderStyle="round" borderColor={EDGE} paddingX={fill || small ? 0 : 1}>
       {options.map(([id, name]) => {
         const isChosen = id === chosen
+        const section = fill ? { flexGrow: 1, width: 0, justifyContent: 'center' as const, alignItems: 'center' as const } : { paddingX: small ? 1 : 2 }
+        if (isChosen && Svg)
+          return (
+            <Box key={`seg-${key}-${id}`} {...section}>
+              <Svg source={glassPillSvg(name, small, fill)} alt={`${name}, selected`} />
+            </Box>
+          )
         const label = (
           <Text size={small ? 'footnote' : 'body'} weight={isChosen ? 'semibold' : 'medium'} dimColor={!isChosen}>
             {name}
           </Text>
         )
         return (
-          <Box
-            key={`seg-${key}-${id}`}
-            borderStyle="round"
-            borderColor={isChosen ? SELECTED : CLEAR}
-            backgroundColor={isChosen ? SELECTED : CLEAR}
-            paddingX={small ? 1 : 2}
-          >
+          <Box key={`seg-${key}-${id}`} {...section}>
             {isChosen || !pick ? (
               label
             ) : (
@@ -321,7 +354,7 @@ export async function wardenView($: EngineInterface, els: Els) {
         <Text size="title" weight="bold">Warden</Text>
         <Text size="footnote" dimColor>{summary}</Text>
       </Box>
-      <Box flexDirection="row">{segmented(els, 'tab', TABS, picked, id => update($, tab, () => id))}</Box>
+      <Box flexDirection="row" width="100%">{segmented(els, 'tab', TABS, picked, id => update($, tab, () => id), false, true)}</Box>
       {items.length === 0 && <Text dimColor>Nothing here.</Text>}
       {[...groups].map(([group, rows]) => (
         <Box key={`group-${group}`} flexDirection="column" gap={0}>
