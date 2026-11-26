@@ -83,6 +83,9 @@ export function planMove(item: WardenItem, to: WardenPlace, owner?: WardenItem):
 // One cache for every plugin's $.warden, so a move from a host tab shows in warden's pane too.
 let cache: WardenStatus | null = null
 let inflight: Promise<WardenStatus> | null = null
+// What the / menu hook has been asked about, and hid: shown in the Skills tab, to tell whether the menu asks.
+const menuSeen = new Set<string>()
+const menuHid = new Set<string>()
 let suggested: WardenSuggestion[] | null = null
 
 function makeWarden(run: Run): Warden {
@@ -210,6 +213,8 @@ export const register: Register = (on, options) => {
     const r = await next(e)
     // The cached listing only: a run per command would outlast the hook's budget and hide nothing.
     const hidden = (cache?.items ?? []).some(i => i.kind === 'skill' && i.in_menu === false && (i.ref ?? i.name) === e.command)
+    menuSeen.add(e.command)
+    if (hidden) menuHid.add(e.command)
     return hidden ? { ...r, isHidden: true } : r
   })
 
@@ -800,6 +805,9 @@ async function skillsView($: EngineInterface, els: Els, status: WardenStatus) {
   }
   return (
     <Box flexDirection="column" gap={2}>
+      <Text size="footnote" dimColor wrap="wrap">
+        {`/ menu check: asked about ${menuSeen.size} commands (${[...menuSeen].filter(c => c.includes(':')).length} plugin skills), hid ${menuHid.size}${menuHid.size ? `: ${[...menuHid].map(bare).join(', ')}` : ''}.`}
+      </Text>
       <Text size="footnote" dimColor wrap="wrap">
         Choose which skills appear when you type / in the prompt. A hidden skill still works: Claude and its workflow can load it.
       </Text>
