@@ -67,8 +67,8 @@ class CustomEngineGuardTests(unittest.TestCase):
         self.assertEqual(out, "")
 
     def test_keyboard_interrupt_still_stops(self):
-        with mock.patch.dict(engines._loaded, {"x:Y": mock.Mock(validate=dict, available=mock.Mock(
-                side_effect=KeyboardInterrupt))}), self.assertRaises(KeyboardInterrupt):
+        engine = mock.Mock(shared_keys=(), validate=dict, available=mock.Mock(side_effect=KeyboardInterrupt))
+        with mock.patch.dict(engines._loaded, {"x:Y": engine}), self.assertRaises(KeyboardInterrupt):
             plan_route(_catalog(), "issue", None, {"engine": {"name": "x:Y"}}, None)
 
 
@@ -86,17 +86,19 @@ class AdminRestrictionTests(unittest.TestCase):
                 got = asyncio.run(server.admin("set_routing", {"engine": {"name": "delegate"}}))
                 self.assertEqual(got["engine"]["name"], "delegate")
 
-    def test_set_routing_with_engine_drops_a_stored_semantic_block(self):
+    def test_set_routing_replaces_a_broken_stored_engine_and_takes_null_routing(self):
         from warden import server
         with tempfile.TemporaryDirectory() as tmp:
             cfg = pathlib.Path(tmp, "config.json")
-            cfg.write_text(json.dumps({"routing": {"mode": "ask", "semantic": {"enabled": True}}}))
             with mock.patch.dict("os.environ", {"WARDEN_CONFIG": str(cfg), "WARDEN_HOME": tmp}):
-                with self.assertRaisesRegex(ValueError, f"routing.semantic in {cfg} was renamed"):
-                    asyncio.run(server.admin("get_routing"))
-                got = asyncio.run(server.admin("set_routing", {"engine": {"name": "model2vec"}}))
-            self.assertEqual((got["mode"], got["engine"]["name"]), ("ask", "model2vec"))
-            self.assertNotIn("semantic", json.loads(cfg.read_text())["routing"])
+                cfg.write_text(json.dumps({"routing": {"mode": "ask", "engine": {"name": "model2vec", "top_k": 99}}}))
+                with self.assertRaisesRegex(ValueError, "top_k"):
+                    asyncio.run(server.admin("get_routing"))  # hand-edited structure still fails loudly
+                got = asyncio.run(server.admin("set_routing", {"engine": {"name": "laya"}}))
+                self.assertEqual((got["mode"], got["engine"]["name"], got["engine"]["top_k"]), ("ask", "laya", 5))
+                cfg.write_text(json.dumps({"routing": None}))
+                got = asyncio.run(server.admin("set_routing", {"engine": {"name": "delegate"}}))
+                self.assertEqual(got["engine"], {"name": "delegate"})
 
 
 if __name__ == "__main__":

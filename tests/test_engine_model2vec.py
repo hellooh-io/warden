@@ -47,7 +47,7 @@ def _entries():
 
 class SemanticTests(unittest.TestCase):
     def setUp(self):
-        model2vec._cache_slot.update(key=None, embed=None, vectors=None, norms=None)
+        model2vec._cache = None
         model2vec._model_slot.update(key=None, embed=None)
 
     def test_import_pulls_in_no_optional_deps(self):
@@ -90,7 +90,7 @@ class SemanticTests(unittest.TestCase):
         q = fake(["garden dig"])[0]
         want = sorted((model2vec.cosine(q, v) for v in fake([model2vec._blob(e) for e in other])), reverse=True)
         self.assertEqual([s for s, _ in res], want)
-        self.assertEqual(len(model2vec._cache_slot["norms"]), 2)
+        self.assertEqual(len(model2vec._cache[3]), 2)
 
     def test_new_embedder_never_reuses_cached_vectors(self):
         entries = _entries()
@@ -100,6 +100,53 @@ class SemanticTests(unittest.TestCase):
         second = FakeEmbedder()
         model2vec.rank("dig", entries, embed=second)
         self.assertEqual(len([b for b in second.batches if len(b) > 1]), 1)
+
+    def test_concurrent_cold_loads_build_one_model(self):
+        import threading
+        import time
+        built = []
+
+        def from_pretrained(path):
+            time.sleep(0.05)
+            built.append(path)
+            return mock.Mock()
+        fake = mock.Mock()
+        fake.StaticModel.from_pretrained = from_pretrained
+        with mock.patch.object(model2vec, "_local_snapshot", return_value="/snap"), \
+                mock.patch.dict(sys.modules, {"model2vec": fake}):
+            threads = [threading.Thread(target=model2vec._model2vec_embedder, args=("m", "r")) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(built, ["/snap"])
+
+    def test_cache_never_mixes_catalogs_across_threads(self):
+        import threading
+        import time
+
+        class SlowEmbedder(FakeEmbedder):
+            def __call__(self, texts):
+                time.sleep(0.001)
+                return super().__call__(texts)
+        fake = SlowEmbedder()
+        a = _entries()
+        b = [{"type": "tool", "name": "x", "description": "trench excavator"},
+             {"type": "tool", "name": "y", "description": "garden seedlings"}]
+        wrong = []
+
+        def work(entries, task, want):
+            for _ in range(30):
+                got = model2vec.rank(task, entries, embed=fake)[0][1]["name"]
+                if got != want:
+                    wrong.append(got)
+        threads = [threading.Thread(target=work, args=args) for args in
+                   [(a, "garden seedlings", "hand_trowel"), (b, "trench excavator", "x")] * 4]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(wrong, [])
 
     def test_available_reports_missing_model2vec(self):
         with mock.patch.dict(sys.modules, {"model2vec": None}):

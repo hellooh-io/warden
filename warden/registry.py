@@ -21,7 +21,7 @@ def load_registry(path=None) -> Registry:
         return Registry(path=p)
     d = json.loads(p.read_text(encoding="utf-8"))
     return Registry(d.get("mcp_servers", {}), d.get("skill_dirs", []),
-                    d.get("migrations", []), p, d.get("routing", {}),
+                    d.get("migrations", []), p, d.get("routing") or {},  # "routing": null reads as none
                     d.get("auto_start", []))
 
 def save_registry(reg: Registry) -> None:

@@ -63,7 +63,8 @@ class DelegateTests(unittest.TestCase):
         got = _route("dig a hole", {"engine": {"max_candidates": 1}}, mode="auto", dense=SHOVELS)
         self.assertEqual((len(got["candidates"]), got["single_option"], got["chosen"]), (1, True, None))
         self.assertIn("delegate", got)
-        self.assertEqual(len(_route("x", {"engine": {"top_k": 1}})["candidates"]), len(SHOVELS))  # not top_k
+        with self.assertRaisesRegex(ValueError, "max_candidates"):
+            _route("x", {"engine": {"top_k": 1}})
 
     def test_exclude_applies_and_no_candidates_drops_the_instruction(self):
         got = _route("dig a hole", {"exclude": [e["name"] for e in SHOVELS]}, dense=[])

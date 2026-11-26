@@ -10,9 +10,10 @@ import json
 import math
 import os
 import sys
+import threading
 from typing import Any, Callable, Optional
 
-from . import Decision, check_pin
+from . import Decision, check_pin, importable
 from ..search import _blob
 
 DEFAULT_MODEL = "minishlab/potion-base-32M"
@@ -29,7 +30,10 @@ _REQUIRED_FILES = ["config.json", "model.safetensors", "tokenizer.json"]  # what
 Embedder = Callable[[list[str]], list[list[float]]]
 
 _model_slot: dict[str, Any] = {"key": None, "embed": None}
-_cache_slot: dict[str, Any] = {"key": None, "embed": None, "vectors": None, "norms": None}  # one catalog at a time; a rebuild replaces it
+_load_lock = threading.Lock()  # MCP runs sync tools in a thread pool: load a model once, not once per thread
+# (key, embed, vectors, norms) for one catalog at a time, published as one tuple so a reader
+# never mixes two catalogs' vectors and norms.
+_cache: Optional[tuple[str, Any, list[list[float]], list[float]]] = None
 
 
 def _norm(v: list[float]) -> float:
@@ -60,17 +64,31 @@ def _snapshot(model: str, revision: str, local_files_only: bool, files: list[str
         )
 
 
+def _local_snapshot(model: str, revision: str, files: list[str], required: Optional[list[str]] = None) -> str:
+    """The local snapshot path; raises when any `required` file (default: all `files`) is missing."""
+    path = _snapshot(model, revision, local_files_only=True, files=files)
+    missing = [f for f in (files if required is None else required) if not os.path.isfile(os.path.join(path, f))]
+    if missing:  # local_files_only returns a partial snapshot as is
+        raise FileNotFoundError(f"incomplete {model} snapshot, missing: {', '.join(missing)}")
+    return path
+
+
+def weights_missing(what: str, engine: str, exc: BaseException) -> str:
+    return f"weights for {what} not downloaded or incomplete (run: warden engine download {engine}): {type(exc).__name__}"
+
+
 def _model2vec_embedder(model: str, revision: str) -> Embedder:
     key = (model, revision)
-    if _model_slot["key"] != key:
-        path = _snapshot(model, revision, local_files_only=True)  # never a hub id at route time
-        with contextlib.redirect_stdout(sys.stderr):
-            from model2vec import StaticModel
+    with _load_lock:
+        if _model_slot["key"] != key:
+            path = _local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)  # never a hub id at route time
+            with contextlib.redirect_stdout(sys.stderr):
+                from model2vec import StaticModel
 
-            m = StaticModel.from_pretrained(path)
-        _model_slot["embed"] = lambda texts: m.encode(texts).tolist()
-        _model_slot["key"] = key
-    return _model_slot["embed"]  # same object per model, so the embedding cache can match it with `is`
+                m = StaticModel.from_pretrained(path)
+            _model_slot["embed"] = lambda texts: m.encode(texts).tolist()
+            _model_slot["key"] = key
+        return _model_slot["embed"]  # same object per model, so the embedding cache can match it with `is`
 
 
 def rank(
@@ -90,50 +108,47 @@ def rank(
                                      for e, t in zip(entries, texts)]]
     )
     key = hashlib.sha256(raw.encode()).hexdigest()
+    global _cache
+    cached = _cache  # read once: another thread may publish a different catalog meanwhile
     # Identity, not id(): a GC'd embedder's id can be reused by a new one.
-    if _cache_slot["key"] != key or _cache_slot["embed"] is not embed:
+    if cached is None or cached[0] != key or cached[1] is not embed:
         vectors = embed(texts) if texts else []
-        _cache_slot.update(key=key, embed=embed, vectors=vectors, norms=[_norm(v) for v in vectors])
+        cached = (key, embed, vectors, [_norm(v) for v in vectors])
+        _cache = cached
+    _, _, vectors, norms = cached
     q = embed([task])[0]
     qn = _norm(q)
-    scored = [(float(cosine(q, v, qn, n)), e)
-              for v, n, e in zip(_cache_slot["vectors"], _cache_slot["norms"], entries)]
+    scored = [(float(cosine(q, v, qn, n)), e) for v, n, e in zip(vectors, norms, entries)]
     scored.sort(key=lambda p: p[0], reverse=True)
     return scored
 
 
-def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
-    try:
-        import model2vec  # noqa: F401
-    except ImportError:
+def installed(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
+    """The package and the snapshot files are present: no model load."""
+    if not importable("model2vec"):
         return False, "model2vec not installed (pip install 'warden[semantic]')"
     try:
-        _model2vec_embedder(model, revision)  # a real load, so True means rank() can run
+        _local_snapshot(model, revision, _MODEL_FILES, _REQUIRED_FILES)
     except Exception as exc:
-        return False, (f"weights for {model}@{revision[:8]} not downloaded or incomplete "
-                       f"(run: warden engine download model2vec): {type(exc).__name__}")
+        return False, weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)
+    return True, "installed, weights present"
+
+
+def available(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
+    """installed(), then a real load, so True means rank() can run."""
+    ok, why = installed(model, revision)
+    if not ok:
+        return ok, why
+    try:
+        _model2vec_embedder(model, revision)
+    except Exception as exc:
+        return False, weights_missing(f"{model}@{revision[:8]}", "model2vec", exc)
     return True, "ok"
 
 
 def download(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION, files: list[str] = _MODEL_FILES) -> str:
-    """Fetch the pinned weights into the Hugging Face cache; the CLI is the only caller."""
+    """Fetch the weights into the Hugging Face cache; the CLI is the only caller."""
     return _snapshot(model, revision, local_files_only=False, files=files)
-
-
-def installed(model: str = DEFAULT_MODEL, revision: str = DEFAULT_REVISION) -> tuple[bool, str]:
-    """Like available(), but only checks the package and the snapshot files: no model load."""
-    import importlib.util
-    if importlib.util.find_spec("model2vec") is None:
-        return False, "model2vec not installed (pip install 'warden[semantic]')"
-    try:
-        path = _snapshot(model, revision, local_files_only=True)
-        missing = [f for f in _REQUIRED_FILES if not os.path.isfile(os.path.join(path, f))]
-        if missing:
-            raise FileNotFoundError(f"missing: {', '.join(missing)}")
-    except Exception as exc:
-        return False, (f"weights for {model}@{revision[:8]} not downloaded or incomplete "
-                       f"(run: warden engine download model2vec): {type(exc).__name__}")
-    return True, "installed, weights present"
 
 
 class Model2Vec:
@@ -153,4 +168,4 @@ class Model2Vec:
         return Decision(rank(task, entries, **options))
 
     def download(self, options: dict[str, Any]) -> str:
-        return download()  # the default pin only
+        return download(**options)  # the configured model/revision, else the default pin

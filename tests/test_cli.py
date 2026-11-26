@@ -6,7 +6,7 @@ from tests.fixtures.fake_claude_home import build_fake_claude_home
 from warden.cli import run
 from unittest import mock
 from tests.fixtures.route_eval import CATALOGS, qualified
-from tests.fixtures.fake_engine import patch_engines
+from tests.fixtures.fake_engine import FakeEngine, patch_engines
 from warden import engines
 from warden.engines import laya, model2vec
 
@@ -320,19 +320,19 @@ class CliTests(unittest.TestCase):
 _EXPECTED = {c["task"]: c["expected"] for cat in CATALOGS.values() for c in cat["cases"]}
 
 
-def _oracle_rank(task, entries, **kw):
+def _oracle_rank(task, entries, options):
     """Fake engine that always ranks the expected pick first."""
     return sorted(((1.0 if qualified(e) == _EXPECTED[task] else 0.0, e) for e in entries),
                   key=lambda p: p[0], reverse=True)
 
 
-def _first_rank(task, entries, **kw):
+def _first_rank(task, entries, options):
     """Fake engine that always ranks the first entry top: misses most shovel cases."""
     return [(1.0 - i * 0.5, e) for i, e in enumerate(entries)]
 
 
-def _fake_backends(rank, ok=True, why="ok"):
-    return patch_engines({"model2vec": (rank, lambda **kw: (ok, why))}, clear=True)
+def _fake_engine(rank, ok=True, why="ok"):
+    return patch_engines({"model2vec": FakeEngine(rank, lambda options: (ok, why))}, clear=True)
 
 
 class EngineCliTests(unittest.TestCase):
@@ -358,7 +358,7 @@ class EngineCliTests(unittest.TestCase):
     def test_engine_use_writes_block_with_flags(self):
         with tempfile.TemporaryDirectory() as tmp:
             env = self._env(tmp)
-            with _fake_backends(_oracle_rank):
+            with _fake_engine(_oracle_rank):
                 rc, out, err = self._run(["engine", "use", "model2vec", "--tie-window", "0.1", "--top-k", "3",
                                           "--option", "model=m", "--option", "revision=r"], env)
             self.assertEqual((rc, err), (0, ""))
@@ -374,7 +374,7 @@ class EngineCliTests(unittest.TestCase):
             self._run(["engine", "use", "model2vec", "--tie-window", "0.2"], env)
             eng = self._eng(env)
             self.assertEqual((eng["top_k"], eng["tie_window"]), (3, 0.2))
-            with _fake_backends(_oracle_rank, ok=False, why="no weights here"):
+            with _fake_engine(_oracle_rank, ok=False, why="no weights here"):
                 _, _, err = self._run(["engine", "use", "model2vec"], env)
             self.assertIn("note: engine model2vec unavailable: no weights here; route() will fall back to fuzzy", err)
             self._run(["engine", "use", "laya"], env)
@@ -397,29 +397,55 @@ class EngineCliTests(unittest.TestCase):
             self.assertIsNone(self._eng(env))
 
     def test_engine_list_shows_each_engine(self):
-        with _fake_backends(_oracle_rank, ok=False, why="no weights here"):
+        with _fake_engine(_oracle_rank, ok=False, why="no weights here"):
             rc, out, _ = self._run(["engine", "list"])
         self.assertEqual(rc, 0)
         self.assertIn("fuzzy (active): available\n    Word overlap", out)
         self.assertIn("model2vec: unavailable: no weights here\n    a test engine", out)
 
-    def test_stored_semantic_block_exits_2_then_engine_use_recovers(self):
+    def _write_config(self, data):
         cfg = pathlib.Path(self.tmp_env["WARDEN_CONFIG"])
-        cfg.parent.mkdir(parents=True)
-        cfg.write_text(json.dumps({"routing": {"mode": "ask", "semantic": {"enabled": True}}}))
-        for argv in (["routing", "show"], ["engine", "list"], ["engine", "eval"]):
-            with self.subTest(argv=argv):
-                rc, out, err = self._run(argv)
-                self.assertEqual((rc, out), (2, ""))
-                self.assertIn(f"routing.semantic in {cfg} was renamed to routing.engine; "
-                              "run `warden engine use <name>`", err)
-                self.assertNotIn("Traceback", err)
-        rc, _, _ = self._run(["engine", "use", "model2vec"])
-        self.assertEqual(rc, 0)
-        stored = json.loads(cfg.read_text())["routing"]
-        self.assertNotIn("semantic", stored)
-        self.assertEqual((stored["mode"], stored["engine"]["name"]), ("ask", "model2vec"))
+        cfg.parent.mkdir(parents=True, exist_ok=True)
+        cfg.write_text(json.dumps(data))
+        return cfg
+
+    def test_broken_custom_engine_never_locks_the_config(self):
+        with tempfile.TemporaryDirectory() as mods:
+            pathlib.Path(mods, "raises_value_error.py").write_text("raise ValueError('bad at import')\n")
+            cfg = self._write_config({"routing": {"mode": "ask", "engine": {"name": "raises_value_error:E"}}})
+            with mock.patch.object(sys, "path", [mods] + sys.path), mock.patch.dict(sys.modules), \
+                    mock.patch.dict(engines._loaded):
+                self.assertEqual(self._run(["routing", "show"])[0], 0)
+                from warden.registry import load_registry
+                from warden.routing import load_routing, plan_route
+                with mock.patch("sys.stderr", new_callable=io.StringIO):
+                    got = plan_route([], "x", None, load_routing(load_registry(cfg)), None)
+                self.assertIn("ValueError: bad at import; fuzzy fallback", got["reason"])
+                rc, _, err = self._run(["engine", "use", "model2vec"])
+            self.assertEqual((rc, err.count("Traceback")), (0, 0))
+            stored = json.loads(cfg.read_text())["routing"]
+            self.assertEqual((stored["mode"], stored["engine"]["name"]), ("ask", "model2vec"))
+
+    def test_bad_stored_options_fall_back_and_engine_use_replaces_them(self):
+        cfg = self._write_config({"routing": {"engine": {"name": "model2vec", "floor": 1}}})
         self.assertEqual(self._run(["routing", "show"])[0], 0)
+        rc, _, _ = self._run(["engine", "use", "laya"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(cfg.read_text())["routing"]["engine"], {"name": "laya", "tie_window": 0.05, "top_k": 5})
+
+    def test_null_routing_block_reads_as_none(self):
+        self._write_config({"routing": None})
+        self.assertEqual(self._run(["engine", "use", "delegate"])[0], 0)
+        self.assertEqual(self._eng(self.tmp_env), {"name": "delegate"})
+
+    def test_engine_use_probes_cheaply(self):
+        loads = mock.Mock(side_effect=AssertionError("engine use loaded a model"))
+        with mock.patch.object(model2vec, "available", loads), \
+                mock.patch.object(model2vec, "installed", return_value=(False, "no weights (x)")):
+            rc, _, err = self._run(["engine", "use", "model2vec"])
+        self.assertEqual(rc, 0)
+        self.assertIn("note: engine model2vec unavailable: no weights (x)", err)
+        loads.assert_not_called()
 
     def test_engine_list_never_loads_a_model(self):
         loads = mock.Mock(side_effect=AssertionError("engine list loaded a model"))
@@ -471,7 +497,7 @@ class EngineCliTests(unittest.TestCase):
         link.assert_called_once_with("/fake/laya")
 
     def test_eval_passes_with_oracle_backend(self):
-        with _fake_backends(_oracle_rank):
+        with _fake_engine(_oracle_rank):
             rc, out, _ = self._run(["engine", "eval"])
         self.assertEqual(rc, 0)
         self.assertIn("== shovels ==", out)
@@ -479,18 +505,29 @@ class EngineCliTests(unittest.TestCase):
         self.assertIn("accuracy model2vec: 8/8", out)
         self.assertIn("accuracy fuzzy: 3/8", out)
 
-    def test_eval_prints_n_a_for_delegate(self):
-        with _fake_backends(_oracle_rank), \
+    def test_eval_skips_an_engine_that_delegates(self):
+        with _fake_engine(_oracle_rank), \
                 mock.patch.dict(engines.BUILTINS, {"delegate": "warden.engines.delegate:Delegate"}):
-            rc, out, _ = self._run(["engine", "eval"])
+            rc, out, err = self._run(["engine", "eval"])
         self.assertEqual(rc, 0)
-        self.assertIn("accuracy delegate: n/a (needs an agent)", out)
-        self.assertIn("n/a (needs an agent)", out.splitlines()[2])
-        self.assertNotIn("miss [delegate]", out)
+        self.assertIn("skipped delegate: its pick is made by your agent's subagent", err)
+        self.assertNotIn("delegate", out)
+
+    def test_eval_fuzzy_alone_is_the_baseline(self):
+        rc, out, err = self._run(["engine", "eval", "--engine", "fuzzy"])
+        self.assertEqual(rc, 0)
+        self.assertIn("fuzzy is always the baseline column", err)
+        self.assertIn("accuracy fuzzy: 3/8", out)
+
+    def test_download_uses_the_configured_pin(self):
+        self._run(["engine", "use", "model2vec", "--option", "model=m", "--option", "revision=r"])
+        with mock.patch.object(model2vec, "download", return_value="/fake") as dl:
+            self.assertEqual(self._run(["engine", "download", "model2vec"])[0], 0)
+        dl.assert_called_once_with(model="m", revision="r")
 
     def test_eval_laya_shovel_miss_does_not_fail_gate(self):
-        backends = {"model2vec": (_oracle_rank, lambda **kw: (True, "ok")),
-                    "laya": (_first_rank, lambda **kw: (True, "ok"))}
+        backends = {"model2vec": FakeEngine(_oracle_rank, lambda options: (True, "ok")),
+                    "laya": FakeEngine(_first_rank, lambda options: (True, "ok"))}
         with patch_engines(backends, clear=True):
             rc, out, err = self._run(["engine", "eval"])
         self.assertEqual(rc, 0)
@@ -501,16 +538,16 @@ class EngineCliTests(unittest.TestCase):
         self.assertNotIn("shovel gate", err)
 
     def test_eval_shovel_miss_exits_1(self):
-        with _fake_backends(_first_rank):
+        with _fake_engine(_first_rank):
             rc, out, err = self._run(["engine", "eval"])
         self.assertEqual(rc, 1)
         self.assertIn("FAIL", out)
         self.assertIn("shovel gate", err)
 
     def test_eval_fallback_is_shown_and_fails_gate(self):
-        def broken(task, entries, **kw):
+        def broken(task, entries, options):
             raise RuntimeError("boom")
-        with _fake_backends(broken):
+        with _fake_engine(broken):
             rc, out, _ = self._run(["engine", "eval"])
         self.assertEqual(rc, 1)
         self.assertIn("fallback", out)
@@ -518,9 +555,9 @@ class EngineCliTests(unittest.TestCase):
         self.assertIn("RuntimeError: boom; fuzzy fallback", out)
 
     def test_eval_zero_candidate_fallback_is_shown(self):
-        def broken(task, entries, **kw):
+        def broken(task, entries, options):
             raise RuntimeError("boom")
-        with _fake_backends(broken), mock.patch("warden.routing.score", return_value=0):
+        with _fake_engine(broken), mock.patch("warden.routing.score", return_value=0):
             rc, out, _ = self._run(["engine", "eval"])
         shovels = out.split("== web_search ==")[0]
         self.assertEqual(rc, 1)
@@ -531,13 +568,13 @@ class EngineCliTests(unittest.TestCase):
     def test_eval_missing_weights_exits_2(self):
         why = "weights for x not downloaded or incomplete (run: warden engine download model2vec)"
         for argv in (["engine", "eval"], ["engine", "eval", "--engine", "model2vec"]):
-            with _fake_backends(_oracle_rank, ok=False, why=why):
+            with _fake_engine(_oracle_rank, ok=False, why=why):
                 rc, out, err = self._run(argv)
             self.assertEqual(rc, 2)
             self.assertIn("warden engine download", err)
 
     def test_eval_laya_not_available(self):
-        with _fake_backends(_oracle_rank):
+        with _fake_engine(_oracle_rank):
             rc, _, err = self._run(["engine", "eval", "--engine", "laya"])
         self.assertEqual(rc, 2)
         self.assertIn("unavailable", err)

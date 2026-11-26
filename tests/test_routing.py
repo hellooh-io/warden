@@ -174,6 +174,18 @@ class EngineConfigTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 _validate_routing({"engine": bad})
 
+    def test_delegate_gets_no_shared_defaults_and_rejects_them(self):
+        self.assertEqual(_validate_routing({"engine": {"name": "delegate"}})["engine"], {"name": "delegate"})
+        for key, value in (("top_k", 3), ("tie_window", 0.1)):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "max_candidates"):
+                _validate_routing({"engine": {"name": "delegate", key: value}})
+
+    def test_load_does_not_run_engine_validate(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            reg = _reg(tmp)
+            reg.routing = {"engine": {"name": "model2vec", "floor": 0.1}}  # save would refuse this
+            self.assertEqual(load_routing(reg)["engine"]["floor"], 0.1)  # route() falls back and says why
+
     def test_unimportable_custom_engine_is_kept_for_route_to_report(self):
         block = {"name": "no_such_module_xyz:Engine", "anything": 1}
         self.assertEqual(_validate_routing({"engine": block})["engine"], {**block, "tie_window": 0.05, "top_k": 5})

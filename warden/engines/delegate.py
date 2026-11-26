@@ -8,7 +8,6 @@ and a `delegate` instruction.
 from typing import Any
 
 from . import Decision, label, union
-from . import model2vec
 
 DEFAULT_MAX = 20
 
@@ -19,8 +18,13 @@ INSTRUCTION = ("Give the task and these candidates to a small, cheap subagent, "
 class Delegate:
     name = "delegate"
     summary = "Returns a short list and asks your agent to let a small, cheap subagent pick; no model in warden."
+    shared_keys = ()  # no tie window, and max_candidates in place of top_k
 
     def validate(self, options: dict[str, Any]) -> dict[str, Any]:
+        shared = sorted({"tie_window", "top_k"} & set(options))
+        if shared:
+            raise ValueError(f"delegate does not use {' or '.join(shared)}; "
+                             "set max_candidates (1 to 100) instead")
         unknown = sorted(set(options) - {"max_candidates"})
         if unknown:
             raise ValueError(f"unknown key(s): {', '.join(unknown)}")
@@ -36,8 +40,7 @@ class Delegate:
 
     def rank(self, task: str, entries: list[dict[str, Any]], options: dict[str, Any]) -> Decision:
         cap = options.get("max_candidates", DEFAULT_MAX)
-        ranked = union(task, entries, cap, cap)
-        ranked_by = "fuzzy+model2vec" if model2vec.available()[0] else "fuzzy"
+        ranked, ranked_by = union(task, entries, cap, cap)
         seen = {label(e) for e in ranked}
         rest = [e for e in entries if label(e) not in seen][:cap - len(ranked)]
         merged = ranked + rest

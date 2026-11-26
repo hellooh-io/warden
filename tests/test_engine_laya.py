@@ -15,8 +15,8 @@ from unittest import mock
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
-from tests.fixtures.fake_engine import patch_engines
-from warden.engines import laya, model2vec
+from tests.fixtures.fake_engine import FakeEngine, patch_engines
+from warden.engines import laya, model2vec, union
 from warden.routing import _validate_routing, plan_route
 
 HAVE_LAYA = laya.laya_available()[0]
@@ -63,8 +63,8 @@ def _no_m2v():
 
 def _route(agent, entries, routing=None, context=None):
     routing = _validate_routing({**(routing or {}), "engine": {"name": "laya"}})
-    rank = lambda task, entries, **kw: laya.laya_rank(task, entries, agent=agent)
-    with _no_m2v(), patch_engines({"laya": (rank, lambda **kw: (True, "ok"))}):
+    rank = lambda task, entries, options: laya.laya_rank(task, entries, agent=agent)
+    with _no_m2v(), patch_engines({"laya": FakeEngine(rank, lambda options: (True, "ok"))}):
         return plan_route(entries, "digging holes", context, routing, None)
 
 
@@ -148,7 +148,7 @@ class LayaEngineTests(unittest.TestCase):
             for f in ("vega_config.json", "engine.safetensors"):  # port, stats, config missing
                 pathlib.Path(tmp, f).write_text("{}")
             fake_laya = mock.Mock()
-            with mock.patch.object(laya, "_snapshot", return_value=tmp), \
+            with mock.patch.object(model2vec, "_snapshot", return_value=tmp), \
                     mock.patch.dict(sys.modules, {"laya": fake_laya}), \
                     mock.patch.dict(laya._laya_slot, {"key": None, "agent": None}):
                 ok, why = laya.laya_available("m", "r" * 8)
@@ -164,7 +164,7 @@ class LayaEngineTests(unittest.TestCase):
                 pathlib.Path(eng, f).write_text("{}")
             pathlib.Path(rdr, "config.json").write_text("{}")  # weights and tokenizer missing
             snap = lambda model, *a, **kw: rdr if model == laya.READER_MODEL else eng
-            with mock.patch.object(laya, "_snapshot", side_effect=snap), \
+            with mock.patch.object(model2vec, "_snapshot", side_effect=snap), \
                     self.assertRaisesRegex(FileNotFoundError, "Qwen3.5-0.8B snapshot, missing: model.safetensors"):
                 laya._laya_paths("m", "r")
 
@@ -181,6 +181,46 @@ class LayaEngineTests(unittest.TestCase):
             os.symlink(other, link)  # a stale link is replaced
             self.assertEqual(os.path.realpath(laya._reader_link(str(reader))), os.path.realpath(reader))
 
+    def test_reader_link_is_only_checked_on_read(self):
+        with tempfile.TemporaryDirectory() as hub:
+            eng = pathlib.Path(hub, "engine")
+            reader = pathlib.Path(hub, "models--Qwen--Qwen3.5-0.8B", "snapshots", laya.READER_REVISION)
+            for d, files in ((eng, laya._LAYA_FILES), (reader, laya._READER_FILES)):
+                d.mkdir(parents=True)
+                for f in files:
+                    (d / f).write_text("{}")
+            snap = lambda model, *a, **kw: str(reader) if model == laya.READER_MODEL else str(eng)
+            with mock.patch.object(model2vec, "_snapshot", side_effect=snap), \
+                    mock.patch.object(laya, "importable", return_value=True):
+                with self.assertRaisesRegex(FileNotFoundError, "missing or stale"):
+                    laya._laya_paths("m", "r")
+                ok, why = laya.laya_installed("m", "r" * 8)
+                self.assertFalse(ok)
+                self.assertIn("warden engine download laya", why)
+                self.assertFalse(os.path.lexists(laya._reader_link_path(str(reader))))  # nothing written
+                laya._reader_link(str(reader))  # what download does
+                self.assertEqual(laya._laya_paths("m", "r"), (str(eng), laya._reader_link_path(str(reader))))
+
+    def test_concurrent_cold_loads_build_one_agent(self):
+        import threading
+        import time
+        built = []
+
+        def agent(**kw):
+            time.sleep(0.05)
+            built.append(kw)
+            return object()
+        fake_laya = mock.Mock(Agent=agent)
+        with mock.patch.object(laya, "_laya_paths", return_value=("e", "r")), \
+                mock.patch.dict(sys.modules, {"laya": fake_laya}), \
+                mock.patch.dict(laya._laya_slot, {"key": None, "agent": None}):
+            threads = [threading.Thread(target=laya._laya_agent, args=("m", "r")) for _ in range(8)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+        self.assertEqual(len(built), 1)
+
     def test_no_candidates_skips_the_model(self):
         agent = FakeAgent()
         with _no_m2v():
@@ -192,7 +232,7 @@ class LayaEngineTests(unittest.TestCase):
         self.assertEqual(laya._first_sentence(None), "")
 
     def test_installed_checks_snapshots_without_loading(self):
-        with mock.patch("importlib.util.find_spec", return_value=object()), \
+        with mock.patch.object(laya, "importable", return_value=True), \
                 mock.patch.object(laya, "_laya_paths", return_value=("e", "r")) as paths, \
                 mock.patch.object(laya, "_laya_agent", side_effect=AssertionError("loaded")):
             self.assertEqual(laya.laya_installed(), (True, "installed, weights present"))
@@ -218,7 +258,7 @@ class RealLayaTests(unittest.TestCase):
         self.assertTrue(got["candidates"])
         self.assertTrue(all(c["reasons"][0].startswith("laya ") for c in got["candidates"]))
         agent = laya._laya_agent(laya.LAYA_MODEL, laya.LAYA_REVISION)
-        answer = agent.predict(*laya.laya_prompt(task, laya.laya_candidates(task, cat["entries"])))
+        answer = agent.predict(*laya.laya_prompt(task, union(task, cat["entries"], laya.LAYA_POOL, laya.LAYA_CAP)[0]))
         answer = answer["answers"]["tool"]
         self.assertIn(answer["route"], ("auto", "review"))
         self.assertTrue({"choice", "probabilities", "prediction_set", "abstain", "unbound"} <= set(answer))
@@ -227,11 +267,11 @@ class RealLayaTests(unittest.TestCase):
         # On CPU vegaml print()s a torch-threads note at load; it must not reach the stdio transport.
         code = ("import torch, vegaml._api\n"
                 "vegaml._api.resolve_device = lambda device=None: torch.device('cpu')\n"
-                "from warden.engines import laya as semantic\n"
+                "from warden.engines import laya\n"
                 "from tests.fixtures.route_eval import CATALOGS\n"
                 "cat = CATALOGS['shovels']\n"
-                "got = semantic.laya_rank(cat['cases'][0]['task'], cat['entries'])\n"
-                "import sys; sys.stderr.write('device=%s n=%d' % (semantic._laya_slot['agent'].device, len(got)))\n")
+                "got = laya.laya_rank(cat['cases'][0]['task'], cat['entries'])\n"
+                "import sys; sys.stderr.write('device=%s n=%d' % (laya._laya_slot['agent'].device, len(got)))\n")
         proc = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True,
                               env={**os.environ, "PYTHONPATH": str(ROOT)}, timeout=600)
         self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])

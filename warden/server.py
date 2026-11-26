@@ -192,16 +192,15 @@ async def admin(action: str, params: dict[str, Any] | None = None) -> dict[str, 
         if isinstance(eng, dict) and ":" in str(eng.get("name", "")):
             raise ValueError("admin set_routing takes only built-in engine names: a module:attr engine "
                              "runs code from config, so set it with `warden engine use` or the config file")
-        if "engine" in params:
-            reg.routing.pop("semantic", None)  # the rename's fix: writing an engine drops the old block
+        stored = reg.routing.pop("engine", None) if "engine" in params else None  # replaced, never validated
         block = _routing.load_routing(reg)
         for key in ("mode", "priority_order", "exclude", "rules", "descriptions"):
             if key in params:
                 block[key] = params[key]
         if "engine" in params:
             eng = params["engine"]
-            if isinstance(eng, dict):  # merge onto the same engine's block; None clears a key
-                stored = block.get("engine", {})
+            if isinstance(eng, dict):  # merge onto the same engine's stored block; None clears a key
+                stored = stored if isinstance(stored, dict) else {}
                 if eng.get("name", stored.get("name")) == stored.get("name"):
                     eng = {**stored, **eng}
                 eng = {k: v for k, v in eng.items() if v is not None}

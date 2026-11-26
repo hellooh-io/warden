@@ -13,7 +13,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from tests.fixtures.route_eval import CATALOGS, qualified
 from tests.test_routing import _catalog
-from tests.fixtures.fake_engine import patch_engines
+from tests.fixtures.fake_engine import FakeEngine, patch_engines
 from warden.engines import Decision, model2vec
 from warden.routing import _validate_routing, plan_route, render_route
 
@@ -27,14 +27,14 @@ def _entries(n):
 
 def _backend(scores, abstain=None, seen=None):
     """An engine scoring entries by name from ``scores`` (default 0.0)."""
-    def rank(task, entries, **kwargs):
+    def rank(task, entries, options):
         if seen is not None:
             seen.extend(qualified(e) for e in entries)
         out = Decision((scores.get(e["name"], 0.0), e) for e in entries)
         out.sort(key=lambda p: p[0], reverse=True)
         out.abstain = abstain
         return out
-    return {"model2vec": (rank, lambda **kw: (True, "ok"))}
+    return {"model2vec": FakeEngine(rank, lambda options: (True, "ok"))}
 
 
 def _routing(engine_block=None, **overrides):
@@ -53,12 +53,12 @@ class EngineRouteTests(unittest.TestCase):
     def test_description_override_reaches_backend_entries(self):
         seen_desc = []
 
-        def rank(task, entries, **kwargs):
+        def rank(task, entries, options):
             seen_desc.extend(e["description"] for e in entries)
             return Decision((0.5, e) for e in entries)
         catalog = _entries(2)
         routing = _routing(descriptions={"s0/t0": "short one", "t1": "short two"})
-        with patch_engines({"model2vec": (rank, lambda **kw: (True, "ok"))}):
+        with patch_engines({"model2vec": FakeEngine(rank, lambda options: (True, "ok"))}):
             plan_route(catalog, "x", None, routing, None)
         self.assertEqual(seen_desc, ["short one", "short two"])
         self.assertEqual([e["description"] for e in catalog], ["tool 0", "tool 1"])
@@ -154,14 +154,33 @@ class EngineRouteTests(unittest.TestCase):
 
 
 class FallbackTests(unittest.TestCase):
+    def setUp(self):
+        patch = mock.patch("warden.routing._warned", set())  # warn-once is per process; each test starts fresh
+        patch.start()
+        self.addCleanup(patch.stop)
+
     def _lexical(self, routing):
         with mock.patch("sys.stderr", new_callable=io.StringIO):  # the once-per-process fallback warning
             return plan_route(_catalog(), "create a github issue", None, routing, None)
 
-    def test_stored_semantic_block_names_the_rename(self):
-        with self.assertRaisesRegex(ValueError, r"routing.semantic was renamed to routing.engine; "
-                                                r"run `warden engine use <name>`"):
-            _validate_routing({"semantic": {"enabled": True}})
+    def test_leftover_semantic_key_is_ignored(self):
+        self.assertEqual(_validate_routing({"semantic": {"enabled": True}}), _validate_routing({}))
+
+    def test_unavailable_warns_once_per_engine_whatever_the_why(self):
+        whys = iter(f"varying why {i}" for i in range(10))
+        fake = FakeEngine(None, lambda options: (False, next(whys)))
+        with patch_engines({"model2vec": fake}), mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            for _ in range(3):
+                plan_route(_catalog(), "zzz", None, _routing(), None)
+        self.assertEqual(err.getvalue().count("warden: engine model2vec unavailable"), 1)
+
+    def test_engine_reasons_follow_its_pairs_through_the_sort(self):
+        def rank(task, entries, options):  # not decided: routing sorts by score, reasons ride along
+            return Decision([(0.1, entries[0]), (0.9, entries[1])], reasons=["low one", "high one"])
+        with patch_engines({"model2vec": FakeEngine(rank)}):
+            got = plan_route(_entries(2), "x", None, _routing(), None)
+        self.assertEqual([(c["name"], c["reasons"]) for c in got["candidates"]],
+                         [("t1", ["high one"]), ("t0", ["low one"])])
 
     def test_engine_absent_is_unchanged(self):
         base = _validate_routing({})
@@ -191,7 +210,7 @@ class FallbackTests(unittest.TestCase):
             self._assert_fallback(_routing(), "non-finite")
 
     def test_fallback_warns_once_on_stderr(self):
-        with patch_engines({"model2vec": (None, lambda **kw: (False, "why-once-xyz"))}), \
+        with patch_engines({"model2vec": FakeEngine(None, lambda options: (False, "why-once-xyz"))}), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             plan_route(_catalog(), "zzz no match", None, _routing(), None)  # zero candidates
             plan_route(_catalog(), "zzz no match", None, _routing(), None)
@@ -199,9 +218,9 @@ class FallbackTests(unittest.TestCase):
 
     def test_exception_warning_keyed_on_type_not_message(self):
         n = iter(range(100))
-        def boom(task, entries, **kw):
+        def boom(task, entries, options):
             raise LookupError(f"varying {next(n)}")
-        with patch_engines({"model2vec": (boom, lambda **kw: (True, "ok"))}), \
+        with patch_engines({"model2vec": FakeEngine(boom, lambda options: (True, "ok"))}), \
                 mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             for _ in range(3):
                 plan_route(_catalog(), "zzz", None, _routing(), None)
@@ -211,19 +230,19 @@ class FallbackTests(unittest.TestCase):
         class Broken(io.StringIO):
             def write(self, s):
                 raise OSError("closed")
-        with patch_engines({"model2vec": (None, lambda **kw: (False, "why-broken-xyz"))}), \
+        with patch_engines({"model2vec": FakeEngine(None, lambda options: (False, "why-broken-xyz"))}), \
                 mock.patch("sys.stderr", new=Broken()):
             got = plan_route(_catalog(), "create a github issue", None, _routing(), None)
         self.assertIn("why-broken-xyz", got["chosen"]["reasons"][-1])
 
     def test_unavailable_falls_back_with_reason(self):
-        with patch_engines({"model2vec": (None, lambda **kw: (False, "no weights"))}):
+        with patch_engines({"model2vec": FakeEngine(None, lambda options: (False, "no weights"))}):
             self._assert_fallback(_routing(), "no weights")
 
     def test_exception_falls_back_with_reason(self):
-        def boom(task, entries, **kw):
+        def boom(task, entries, options):
             raise RuntimeError("kaboom")
-        with patch_engines({"model2vec": (boom, lambda **kw: (True, "ok"))}):
+        with patch_engines({"model2vec": FakeEngine(boom, lambda options: (True, "ok"))}):
             self._assert_fallback(_routing(), "RuntimeError: kaboom")
 
     def test_unimportable_engine_falls_back_with_reason(self):
@@ -235,7 +254,7 @@ class FallbackTests(unittest.TestCase):
                                         "No module named 'no_such_module_xyz'; fuzzy fallback")
 
     def test_fallback_sets_top_level_reason_even_with_no_candidates(self):
-        with patch_engines({"model2vec": (None, lambda **kw: (False, "why-top-xyz"))}):
+        with patch_engines({"model2vec": FakeEngine(None, lambda options: (False, "why-top-xyz"))}):
             empty = self._lexical_task(_routing(), "zzz no match")
             hit = self._lexical(_routing())
         msg = "engine model2vec unavailable: why-top-xyz; fuzzy fallback"
@@ -258,10 +277,10 @@ class FallbackTests(unittest.TestCase):
 
     def test_model_and_revision_are_passed_through(self):
         calls = []
-        def avail(**kw):
-            calls.append(kw)
+        def avail(options):
+            calls.append(options)
             return False, "x"
-        with patch_engines({"model2vec": (None, avail)}):
+        with patch_engines({"model2vec": FakeEngine(None, avail)}):
             self._lexical(_routing({"model": "m", "revision": "r"}))
             self._lexical(_routing())
         self.assertEqual(calls, [{"model": "m", "revision": "r"}, {}])
