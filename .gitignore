@@ -15,3 +15,6 @@ htmlcov/
 
 # Local Claude Code settings (the warden mod points at this checkout)
 .claude/settings.local.json
+
+# Plan docs stay local
+plans/
