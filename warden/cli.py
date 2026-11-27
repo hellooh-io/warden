@@ -150,6 +150,7 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     # default to None -> the real ~/.claude. Lets users test migration against a
     # throwaway Claude home without touching their live config.
     cenv = ClaudeEnv(getattr(args, "home", None) or home)
+    _CTX["repo"] = _load_repo(env, cwd)
     if cmd == "add-mcp":
         env_pairs = {}
         for kv in (args.env or []):
@@ -177,7 +178,7 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         return _apply_menu(reg, cenv)
     if cmd == "status":
         from .status import status
-        print(json.dumps(status(reg, cenv), indent=2)); return 0
+        print(json.dumps(status(R.effective(reg, _CTX["repo"], cenv), cenv), indent=2)); return 0
     if cmd in ("hide", "unhide"):
         return _run_hide(args, reg, cmd == "hide")
     if cmd in ("migrate", "restore", "cleanup", "import"):
@@ -193,6 +194,24 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     if cmd == "auto-start":
         return _run_auto_start(args, reg)
     return 2
+
+# The repo `run` found (its .warden/), for the readers deep in the command handlers.
+_CTX = {"repo": None}
+
+
+def _load_repo(env, cwd):
+    """The repo's .warden/ around ``cwd`` (or WARDEN_REPO), or None. A file that does not parse is
+    reported and ignored here; `warden up` refuses it."""
+    from . import repo_config
+    root = repo_config.find(cwd, env)
+    if root is None:
+        return None
+    try:
+        return repo_config.load(root)
+    except ValueError as exc:
+        print(f"warden: ignoring {root / repo_config.DIR}: {exc}", file=sys.stderr)
+        return None
+
 
 def _dedupe(seq):
     """Order-preserving de-duplication (for priority_order / exclude appends)."""
@@ -236,7 +255,7 @@ def _apply_menu(reg, cenv, quiet=True) -> int:
     """Writes or removes warden's `user-invocable: false` line in each skill's SKILL.md to match its menu state."""
     from .menu import apply
     from .status import status
-    changed = apply(status(reg, cenv)["items"])
+    changed = apply(status(R.effective(reg, _CTX["repo"], cenv), cenv)["items"])
     if changed or not quiet:
         print(f"/ menu: updated {len(changed)} skill file{'' if len(changed) == 1 else 's'}; run /reload-plugins to apply")
     return 0

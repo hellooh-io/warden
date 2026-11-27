@@ -26,6 +26,10 @@ class Registry:
     # Workflows that run ONE of their steps (a router, like a build entry point that picks an ending);
     # every other workflow runs its steps in order.
     routers: list[str] = field(default_factory=list)
+    # The repo's `.warden/` laid over this registry (registry.effective), for reading only.
+    repo: Any = None
+    # Skill refs a repo declares on-demand: out of the model's listing, loaded by name.
+    on_demand: list[str] = field(default_factory=list)
 
 def load_registry(path=None) -> Registry:
     p = writable_config_path() if path is None else pathlib.Path(path)
@@ -42,6 +46,8 @@ def load_registry(path=None) -> Registry:
                     routers=d.get("routers") or [])
 
 def save_registry(reg: Registry) -> None:
+    if reg.repo is not None:  # repo entries live in the repo's .warden/, never in the personal file
+        raise ValueError("refusing to save a registry with a repo's .warden/ laid over it")
     reg.path.parent.mkdir(parents=True, exist_ok=True)
     reg.path.write_text(json.dumps(
         {"mcp_servers": reg.mcp_servers, "skill_dirs": reg.skill_dirs,
@@ -131,3 +137,37 @@ def summary(reg) -> dict[str, Any]:
             "auto_start": list(reg.auto_start),
             "workflows": reg.workflows, "skills_only_plugins": list(reg.skills_only_plugins),
             "hidden_skills": list(reg.hidden)}
+
+
+def effective(reg: Registry, cfg, cenv=None) -> Registry:
+    """``reg`` with the repo's ``.warden/`` laid over it, for reading: the repo's workflows replace the
+    personal ones, its hidden, menu and on-demand skills and its warden-side MCP servers add to them, and a
+    plugin it puts behind warden adds that plugin's skills. ``save_registry`` refuses the result."""
+    if cfg is None:
+        return reg
+    import copy
+    out = copy.deepcopy(reg)
+    out.repo = cfg
+    if cfg.workflows:
+        out.workflows, out.routers = dict(cfg.workflows), list(cfg.routers)
+    for ref, s in cfg.skills.items():
+        if s.get("visibility") == "hidden" and ref not in out.hidden:
+            out.hidden.append(ref)
+        if s.get("visibility") == "on-demand":
+            out.on_demand.append(ref)
+        if "menu" in s:
+            out.menu[ref] = s["menu"]
+    for name, m in cfg.mcp.items():
+        if m["visibility"] == "warden":
+            out.mcp_servers[name] = {k: m[k] for k in ("command", "url", "args", "env") if k in m}
+    for name, src in cfg.sources.items():
+        if src["type"] == "path":
+            d = str((cfg.root / src["path"]).resolve())
+            if d not in out.skill_dirs:
+                out.skill_dirs.append(d)
+    if cenv is not None:
+        for key, p in cfg.plugins.items():
+            root = cenv.plugin_root(key) if p["state"] == "warden" else None
+            if root and (root / "skills").is_dir() and str((root / "skills").resolve()) not in out.skill_dirs:
+                out.skill_dirs.append(str((root / "skills").resolve()))
+    return out

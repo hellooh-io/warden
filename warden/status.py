@@ -51,7 +51,8 @@ def _plugin_of(path: str, roots: dict[str, str]):
 
 
 def status(reg, cenv) -> dict[str, Any]:
-    enabled = cenv.enabled_plugins()
+    cfg = getattr(reg, "repo", None)
+    enabled = cenv.enabled_plugins(cfg.root if cfg is not None else None)
     native_plugin_skills = cenv.discover_plugin_skills()
     roots = {s["plugin_key"]: str(pathlib.Path(s["skills_root"]).resolve()) for s in native_plugin_skills}
     installed = set(cenv._read_json(cenv.installed_plugins).get("plugins") or {})
@@ -116,7 +117,29 @@ def status(reg, cenv) -> dict[str, Any]:
     for i in items:
         if i["kind"] == "skill" and i["children"]:
             i["runs"] = "one" if (i["ref"] in reg.routers or i["name"] in reg.routers) else "all"
-    return {"registry": str(reg.path), "items": items}
+    _mark_repo(items, cfg, reg)
+    return {"registry": str(reg.path), "repo": str(cfg.root) if cfg is not None else None, "items": items}
+
+
+def _mark_repo(items, cfg, reg) -> None:
+    """Give each item ``source`` (repo: the repo's .warden/ declares it or its plugin; personal),
+    ``group`` (required, suggested or other) and ``agents`` (the agents warden sets it up for), and each
+    skill ``visibility`` (listed, on-demand or hidden)."""
+    from .repo_config import group_of
+    agents = (cfg.agents or ["claude-code"]) if cfg is not None else ["claude-code"]
+    on_demand = set(getattr(reg, "on_demand", []))
+    for i in items:
+        plugin = i.get("plugin") if i["kind"] == "skill" else None
+        declared = cfg is not None and (
+            (i["kind"] == "plugin" and i["name"] in cfg.plugins)
+            or (i["kind"] == "mcp" and i["name"] in cfg.mcp)
+            or (i["kind"] == "skill" and (plugin in cfg.plugins or bool(_names(i) & (set(cfg.skills) | set(cfg.workflows))))))
+        i["source"] = "repo" if declared else "personal"
+        i["group"] = group_of(cfg, i["kind"], i["name"], plugin) if cfg is not None else "other"
+        i["agents"] = list(agents) if declared else ["claude-code"]
+        if i["kind"] == "skill":
+            i["visibility"] = ("hidden" if i["state"] == "hidden"
+                               else "on-demand" if (_names(i) & on_demand or i["workflows"]) else "listed")
 
 
 def _names(item) -> set:

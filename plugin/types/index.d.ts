@@ -28,13 +28,27 @@ export type WardenItem = {
   children?: string[]
   /** A workflow's kind: `one` runs one of its steps (a router), `all` runs them in order. */
   runs?: 'one' | 'all'
+  /** `repo`: the repo's `.warden/` declares it (or its plugin); `personal`: the person's own setup. */
+  source?: 'repo' | 'personal'
+  /** From the repo's `.warden/`: `required` items get no Off or Warden move in a UI; `other` when undeclared. */
+  group?: 'required' | 'suggested' | 'other'
+  /** The agents warden sets the item up for (`claude-code`, `codex`). */
+  agents?: string[]
+  /** A skill's place in the model's view: `listed`, `on-demand` (loaded by name only) or `hidden`. */
+  visibility?: 'listed' | 'on-demand' | 'hidden'
 }
 
 /** A workflow `warden workflow suggest` found. `recommended`: its steps share its name, as a router's do. */
 export type WardenSuggestion = { workflow: string; steps: string[]; description?: string; recommended?: boolean }
 
 /** The whole listing, or `error` when the warden command could not run. */
-export type WardenStatus = { registry: string; items: WardenItem[]; error?: string }
+export type WardenStatus = {
+  registry: string
+  /** The repo whose `.warden/` is laid over the personal setup, or null outside one. */
+  repo?: string | null
+  items: WardenItem[]
+  error?: string
+}
 
 /** What a change answers: `ok`, and one line to show the person. */
 export type WardenOutcome = { ok: boolean; message: string }

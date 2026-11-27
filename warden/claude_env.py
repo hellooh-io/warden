@@ -271,8 +271,17 @@ class ClaudeEnv:
                     continue
         return out
 
-    def enabled_plugins(self) -> dict[str, bool]:
-        return dict(self._read_json(self.settings).get("enabledPlugins") or {})
+    def enabled_plugins(self, project=None) -> dict[str, bool]:
+        """``enabledPlugins`` as Claude Code resolves it: the user file, then (in a project) its
+        ``.claude/settings.json`` and ``.claude/settings.local.json``, the later one winning."""
+        out = dict(self._read_json(self.settings).get("enabledPlugins") or {})
+        if project is not None:
+            for name in ("settings.json", "settings.local.json"):
+                try:
+                    out.update(self._read_json(pathlib.Path(project) / ".claude" / name).get("enabledPlugins") or {})
+                except ValueError:
+                    continue
+        return out
 
     def backup_then_write(self, path, new_text, backup_dir, run_id) -> str:
         backup_dir = pathlib.Path(backup_dir); backup_dir.mkdir(parents=True, exist_ok=True)

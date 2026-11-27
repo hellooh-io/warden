@@ -7,7 +7,7 @@ name = "warden"
 version = "0.4.0"
 description = "An MCP server that fronts many MCP servers and Skills behind a small tool set and routes to the best one, keeping the agent's context window small."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "MIT"
 license-files = ["LICENSE"]
 authors = [{ name = "Chris Asmussen", email = "157303523+chris-asmussen@users.noreply.github.com" }]
@@ -16,7 +16,6 @@ classifiers = [
     "Development Status :: 3 - Alpha",
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Libraries",

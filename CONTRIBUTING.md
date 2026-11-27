@@ -13,7 +13,7 @@ python -m venv .venv && source .venv/bin/activate
 pip install -e .            # installs the mcp dependency and the warden command
 ```
 
-You must have Python 3.10 or later.
+You must have Python 3.11 or later.
 
 ## The tests
 
@@ -28,7 +28,7 @@ python -m unittest discover -s tests -v
   `pip install -e .` installs `mcp`. If `mcp` is not present, this test skips
   automatically.
 
-CI runs the full test set on Python 3.10, 3.11, and 3.12 for each pull request.
+CI runs the full test set on Python 3.11, 3.12, and 3.13 for each pull request.
 Make sure `python -m unittest discover -s tests` passes before you open a pull
 request.
 
