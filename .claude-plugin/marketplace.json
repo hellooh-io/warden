@@ -1,0 +1,12 @@
+{
+  "name": "warden",
+  "owner": { "name": "hellooh-io" },
+  "description": "warden: choose where each plugin, skill and MCP server is exposed, and set a repo's environment from its .warden/.",
+  "plugins": [
+    {
+      "name": "warden",
+      "source": "./plugin",
+      "description": "A pane and a $.warden noun for warden: native, behind warden, or hidden, per plugin, skill and MCP server. Needs the warden CLI on PATH."
+    }
+  ]
+}

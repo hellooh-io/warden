@@ -626,6 +626,14 @@ still loaded by `use_skill`). `warden unhide <name>` takes it off the list.
 
 ## The Claude Code mod
 
+Install it, and the `warden` command it runs:
+
+```bash
+pip install git+https://github.com/hellooh-io/warden
+claude plugin marketplace add hellooh-io/warden
+claude plugin install warden@warden
+```
+
 `plugin/` is a Claude Code mod (a plugin with a hooks module). It shows every
 plugin, skill and MCP server on the machine, and moves each one between three
 places:
