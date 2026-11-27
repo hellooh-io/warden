@@ -78,8 +78,6 @@ export function planMove(item: WardenItem, to: WardenPlace, owner?: WardenItem):
 let cache: WardenStatus | null = null
 let inflight: Promise<WardenStatus> | null = null
 let suggested: WardenSuggestion[] | null = null
-// The host panes that asked for warden's view (`$.warden.host`), each with the plugins its own cards show.
-const hosts = new Map<string, string[]>()
 
 function makeWarden(run: Run): Warden {
   const status: Warden['status'] = async ({ refresh }) => {
@@ -161,9 +159,6 @@ function makeWarden(run: Run): Warden {
     },
     autoStart: async ({ ref, on }) =>
       apply([['auto-start', on ? 'add' : 'remove', ref]], `${ref}: ${on ? 'loads at every session start' : 'loads on demand'}`),
-    host: async ({ requestId, shown }) => {
-      hosts.set(requestId, shown ?? [])
-    },
   }
 }
 
@@ -254,27 +249,6 @@ export const register: Register = (on, options) => {
     return { text: 'warden is open beside the chat.', isTextDisplayOnly: true as const }
   })
 
-  // The host standard: a plugin's pane draws `<Box key="warden-slot">{await next(e)}</Box>` and warden is
-  // drawn in it, whichever of the two hooks runs first. Above the host, warden finds the slot in the host's
-  // tree and fills it. Beneath it, the host's `next(e)` reaches warden with nothing beneath but the engine's
-  // own node (a pane's owner never asks beneath otherwise), and warden answers its view for the slot.
-  on('ui.render', { component: 'Pane', plugin: '*' }, async ($, e, next) => {
-    const tree = await next(e)
-    if (e.plugin === 'warden') return tree
-    const slot = findSlot(tree)
-    const shown = hosts.get(e.requestId)
-    // Beneath the host, answer only a pane that asked (`$.warden.host`); any other pane's `next` is left alone.
-    const asked = shown !== undefined && (tree as { type?: string } | null)?.type === 'engine'
-    if (!slot && !asked) return tree
-    const resolved = $.ui.resolve(e)
-    const { Box, Text, Button, Select, Input, Markdown } = resolved
-    const Svg = e.surface !== 'terminal' && 'Svg' in resolved ? (resolved.Svg as SvgEl) : undefined
-    const view = await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg }, { plugin: e.plugin, shown: shown ?? [] })
-    if (!slot) return view
-    slot.children = [view]
-    return tree
-  })
-
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const resolved = $.ui.resolve(e)
     const { Box, Text, Button, Select, Input, Markdown } = resolved
@@ -285,18 +259,6 @@ export const register: Register = (on, options) => {
       </Box>
     )
   })
-}
-
-/** The Box a host keyed `warden-slot`, anywhere in its tree. */
-function findSlot(node: unknown): { children?: unknown[] } | null {
-  if (!node || typeof node !== 'object') return null
-  const n = node as { type?: string; props?: { key?: string }; key?: string; children?: unknown[] }
-  if (n.key === 'warden-slot' || n.props?.key === 'warden-slot') return n
-  for (const c of n.children ?? []) {
-    const hit = findSlot(c)
-    if (hit) return hit
-  }
-  return null
 }
 
 // Native controls only: the desktop app draws Button and Select as its own macOS controls.
@@ -348,8 +310,7 @@ const titleOf = (item: WardenItem) => {
 }
 
 /** The view warden's pane draws. A host draws its own tab from `$.warden` (see types/index.d.ts). */
-/** `host`: the pane drawing warden in its slot, and the plugins its own cards already show (left out here). */
-export async function wardenView($: EngineInterface, els: Els, host?: { plugin?: string; shown: string[] }) {
+export async function wardenView($: EngineInterface, els: Els) {
   const { Box, Text, Button } = els
   const seen = await read($, rev)
   const status = await $.warden.status({ refresh: seen !== lastRev })
@@ -370,11 +331,11 @@ export async function wardenView($: EngineInterface, els: Els, host?: { plugin?:
   const picked = (await read($, tab)) as (typeof TABS)[number][0]
   const body =
     picked === 'skills' ? await skillsView($, els, status)
-    : await listView($, els, status, picked === 'mcp' ? 'mcp' : 'plugin', host)
+    : await listView($, els, status, picked === 'mcp' ? 'mcp' : 'plugin')
   return (
     <Box flexDirection="column" gap={2}>
       <Box flexDirection="column">
-        {!host && <Text size="title" weight="bold">Warden</Text>}
+        <Text size="title" weight="bold">Warden</Text>
         <Text size="footnote" dimColor>
           {`${count('plugin')} plugins · ${count('skill')} skills · ${count('mcp')} servers · ${behind} behind warden · ${steps} workflow steps out of context`}
         </Text>
@@ -385,11 +346,9 @@ export async function wardenView($: EngineInterface, els: Els, host?: { plugin?:
         ))}
       </Box>
       {body}
-      {!host && (
-        <Text size="caption" dimColor wrap="wrap">
-          {status.registry}
-        </Text>
-      )}
+      <Text size="caption" dimColor wrap="wrap">
+        {status.registry}
+      </Text>
     </Box>
   )
 }
@@ -450,13 +409,11 @@ const card = (els: Els, key: string, title: string, children: unknown[]) => {
 }
 
 /** Plugins or MCP servers: one card of rows. */
-async function listView($: EngineInterface, els: Els, status: WardenStatus, kind: WardenItem['kind'], host?: { plugin?: string; shown: string[] }) {
+async function listView($: EngineInterface, els: Els, status: WardenStatus, kind: WardenItem['kind']) {
   const running = await read($, busy)
-  const items = status.items.filter(i => i.kind === kind && !(kind === 'plugin' && host?.shown.includes(i.name)))
+  const items = status.items.filter(i => i.kind === kind)
   if (items.length === 0) return <els.Text dimColor>Nothing here.</els.Text>
-  // warden, and the plugin drawing it, stay native: moving either would take this view away.
-  const keep = (i: WardenItem) => i.kind === 'plugin' && [PANE, host?.plugin].includes(bare(i.name.split('@')[0] ?? ''))
-  return card(els, '', '', items.map(i => itemRow($, els, i, running, keep(i) ? { noPicker: true, hint: 'Native · runs this view' } : {})))
+  return card(els, '', '', items.map(i => itemRow($, els, i, running)))
 }
 
 /** The first sentence of a description, for a quiet one-line subtitle. */

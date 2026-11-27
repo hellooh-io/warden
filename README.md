@@ -668,37 +668,125 @@ command (the checkout's path, for a source checkout).
 
 ### The integration contract
 
-Any mod's pane can be the place warden manages plugins, skills and MCP servers,
-the way a package manager fills one spot for every project. Where warden should
-go, the host's Pane hook (taking `next`) asks for it and leaves a slot:
+warden works two ways: its own `/warden` pane, and as functionality another
+mod builds into its own app. For the second, the mod adds a `$.warden` noun to
+every mod's `$`, typed in `plugin/types/index.d.ts`. A host mod (for example, a
+settings pane with tabs) draws warden's data in its own style, in its own tab,
+and calls warden for every change; warden never draws inside the host:
 
-```tsx
-await $.warden.host({ requestId: e.requestId, shown }) // through a catch, see below
-<Box key="warden-slot">{await next(e)}</Box>
-```
+| Method | Does |
+| --- | --- |
+| `$.warden.status({ refresh? })` | The `warden status` listing (cached until a change), or `{ error }` when the CLI did not run. |
+| `$.warden.move({ kind, name, to })` | Moves one item to `native`, `warden` or `hidden`; answers `{ ok, message }`. |
+| `$.warden.autoStart({ ref, on })` | Turns auto-start on or off for a warden skill. |
+| `$.warden.menu({ ref, show })` | Shows a skill in the `/` menu, hides it, or (`null`) goes back to the default. |
 
-warden hooks `ui.render` on every plugin's Pane and draws its own view there,
-whichever hook runs first: above the host it finds the Box and fills it; beneath
-it, the host's `next(e)` reaches warden, which answers the view for a pane that
-asked (any other pane's `next` is left alone). That view is the Plugins, Skills
-and MCP servers tabs and their pickers, which stay warden's controls. warden
-itself and the plugin whose pane it is stay native there, and the plugins in
-`shown` (keys like `name@marketplace` that the host's own cards already draw,
-such as a team's required list) are left out, so nothing shows twice.
-
-A host follows two rules:
+A host follows four rules:
 
 1. Do not list `warden` under `dependencies`, so the host still loads where
-   warden is not installed. Call `$.warden` through a catch and draw the slot
-   only when the call did not throw:
-   `await Promise.resolve().then(() => $.warden.host({ ... })).catch(() => null)`
-   (reading `$.warden` as a value fails `claude plugin validate`). Declare the
-   methods it calls on `EngineInterface` in the host's own module for the type.
-2. Put nothing else in the slot.
+   warden is not installed. Where it is not loaded, `$.warden` is absent and a
+   call on it throws, and reading `$.warden` as a value fails
+   `claude plugin validate`. So always call through a catch, and show the tab
+   only when the listing is not null:
+   `const status = await Promise.resolve().then(() => $.warden.status({})).catch(() => null)`.
+   For the types, declare the slice of `Warden` the host calls on
+   `EngineInterface` in its own module.
+2. Read the listing that way while drawing the tab. It is cached, and every
+   plugin's `$.warden` shares the cache, so a redraw runs nothing.
+3. Call `move` and `autoStart` from the host's own button handlers (a button
+   belongs to the plugin that draws it), show the `message`, then change one of
+   the host's own state values so the tab draws again.
+4. Draw the three places in the order Native, Warden, Hidden. Offer Hidden only
+   for a skill already behind warden, and for a plugin's skill only Warden and
+   Hidden (it moves to native with its plugin), as the warden pane does. A host
+   that must keep some plugins on (its own, say) shows only Native for those.
+5. Moving an item back to native restores the migration that moved it, which
+   also brings back everything else in that run (`warden import` moves many at
+   once); `move` names them in its message.
 
-`$.warden` (typed in `plugin/types/index.d.ts`) also gives a host the data
-itself: `status`, `move`, `menu`, `setSteps`, `setKind`, `applyMenu`, `suggest`
-and `autoStart`.
+## Always-on Skills (auto_start)
+
+Most Skills stay hidden until `search` surfaces them. This keeps the context
+small. Some Skills only work when they are always active, though. A "think
+before you code" ruleset, for example, must sit in the context before the agent
+writes anything; it cannot wait for a search. `auto_start` is the opt-in for
+that case.
+
+A Skill flagged `auto_start` has its full text folded into warden's MCP server
+instructions. The MCP client reads those instructions one time, at the start of
+each session, so the Skill is always active. warden still stays one MCP server,
+and your other Skills stay on demand.
+
+```bash
+warden add-skill ~/skills/ponytail   # register the skill dir first
+warden auto-start add ponytail       # mark it always-on (by skill name)
+warden auto-start list
+warden auto-start remove ponytail
+```
+
+An agent can do the same with the `admin` `set_auto_start` action.
+
+Keep this set small. Each always-on Skill spends context in every session, which
+is the cost warden otherwise removes. Note these limits:
+
+- **It needs a client restart.** The MCP client reads the instructions only at
+  start. So a new or removed `auto_start` Skill takes effect at the next
+  restart. The on-demand catalog still updates immediately.
+- **The client must inject server instructions.** Claude Code does. Not every
+  MCP client does.
+- **warden caps the size.** If the always-on text gets too long, warden
+  truncates it and prints a warning. Flag fewer Skills.
+
+## Migration from Claude Code
+
+Claude Code loads each MCP tool and Skill into the context at start. The
+`migrate` command moves them behind warden. The command does these tasks:
+
+- **MCP servers** — warden copies the server into the registry.
+  warden removes the server from `~/.claude.json` (the user scope or the
+  project scope).
+- **Plugins** — warden adds the Skills directory of the plugin to the
+  registry. warden disables the plugin in `~/.claude/settings.json`, and
+  copies its hooks into your settings (see [Managed hooks](#managed-hooks)).
+  Disabling a plugin turns off all of it, so warden moves a plugin fully only
+  when it carries everything the plugin ships: its skills (the default
+  `skills/` directory) and its hooks. A plugin with commands, agents, MCP or
+  LSP servers, workflows, channels, a status line, output styles, themes,
+  monitors, `bin/`,
+  `userConfig`, dependencies, a plugin that another plugin depends on, a
+  plugin a project's settings enable, or anything warden does not recognize is
+  refused, and the dry run names why. Folders Claude Code never loads, such as
+  `tests/`, `docs/` or `scripts/`, don't count. Move such a plugin with `--skills-only`,
+  or keep it native. There is no `--force`.
+- **Personal skills** — warden moves the directory
+  `~/.claude/skills/<name>` into a warden directory. warden adds that
+  directory to the registry.
+
+Before each change, warden makes a backup of the file. warden also
+writes a manifest that permits a reverse. Therefore `restore --id <id>` (or
+`admin restore`) puts back all the changes.
+
+```bash
+warden migrate --all                 # dry run: shows each change
+warden migrate --all --apply         # apply the changes and print the migration id
+warden restore --id <id>             # reverse the migration
+```
+
+**Safe test.** By default, `migrate` and `restore` change your real `~/.claude`.
+Add `--home <dir>` to use a different Claude home. Then you can do a full test of
+a migration and its `restore`. Your real configuration does not change.
+
+```bash
+warden migrate --all --apply --home /tmp/fake-claude
+warden restore --id <id> --home /tmp/fake-claude
+```
+
+`warden import` walks through the same choices interactively, and `warden
+cleanup` keeps the registry and Claude Code in sync afterwards. Its report also
+covers a registry check: skill directories that are gone, workflow and
+auto_start names that no skill provides, plugin directories and hook roots to
+repoint after a plugin update, duplicate skill names, personal skills still in
+`~/.claude/skills`, and backups no migration needs.
 
 ### Managed hooks
 
