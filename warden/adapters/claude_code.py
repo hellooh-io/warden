@@ -6,8 +6,10 @@
   (a disabled plugin's hooks stop) and its skills served by warden's MCP server, registered for the repo.
 - MCP servers go into ``~/.claude.json``'s ``projects[<repo>]`` (Claude Code's local scope).
 - A project or personal skill's visibility is ``skillOverrides`` (Claude Code ignores it for plugin skills,
-  checked on 2.1.331). The / menu is the SKILL.md ``user-invocable`` line (warden/menu.py), reapplied by a
-  SessionStart hook in the repo, so a session in another repo puts its own back.
+  checked on 2.1.331). The / menu is the SKILL.md ``user-invocable`` line (warden/menu.py), and a native
+  plugin's on-demand skill (a workflow step) a marked ``disable-model-invocation`` line, served by warden's
+  MCP server instead (warden/steps.py). Both are reapplied by a SessionStart hook in the repo, so a session
+  in another repo puts its own back.
 """
 import importlib.util, json, pathlib, shlex
 
@@ -149,7 +151,8 @@ def plan(ctx) -> list:
     # warden's MCP server, where something sits behind it.
     behind = (any(p["state"] == "warden" for p in cfg.plugins.values())
               or any(m["visibility"] == "warden" for m in cfg.mcp.values())
-              or any(s["type"] == "path" for s in cfg.sources.values()))
+              or any(s["type"] == "path" for s in cfg.sources.values())
+              or bool(getattr(ctx.reg, "native_steps", {})))
     user_has = SERVER in (_claude_json(ctx).get("mcpServers") or {})
     current = _project_mcp(ctx).get(SERVER)
     if behind and not user_has and current != _warden_value(ctx):
@@ -182,25 +185,23 @@ def plan(ctx) -> list:
     if any(cur_over.get(k) != v for k, v in want_over.items()) or set(ours) - set(want_over):
         acts.append(Action(NAME, f"set skillOverrides for {', '.join(sorted(want_over)) or 'no skills'}",
                            lambda: _sync_overrides(ctx, want_over)))
-    steps = {s for kids in cfg.workflows.values() for s in kids}
-    for ref in sorted({r for r, s in cfg.skills.items() if s.get("visibility") == "on-demand"} | steps):
-        plugin = next((k for k in cfg.plugins if ref.startswith(k.split("@")[0] + ":")), None)
-        if plugin and cfg.plugins[plugin]["state"] == "native":
-            ctx.warnings.append(f"{ref} stays in Claude Code's skill list: its plugin is native here. Put {plugin} "
-                                "behind warden, or load the warden mod, to take it out")
 
     # The / menu: the SKILL.md lines now, and a SessionStart hook that puts this repo's back.
-    wants_menu = bool(cfg.workflows) or any("menu" in s for s in cfg.skills.values())
+    wants_menu = bool(cfg.workflows) or any("menu" in s or "visibility" in s for s in cfg.skills.values())
     hook = [session_hook(ctx)] if wants_menu else []
     if hook != led.get("session_hook", []):
         acts.append(Action(NAME, "reapply this repo's / menu at each session start" if hook else "remove the / menu hook",
                            lambda: _sync_hooks(ctx, "session_hook", hook)))
-    from .. import menu
+    from .. import menu, steps
     from ..status import status
-    pending = menu.apply(status(ctx.reg, cenv)["items"], dry=True)
+    items = status(ctx.reg, cenv)["items"]
+    pending = set(menu.apply(items, dry=True)) | set(steps.apply(items, ctx.reg, dry=True))
     if pending:
-        acts.append(Action(NAME, f"update the / menu line in {len(pending)} SKILL.md file{'' if len(pending) == 1 else 's'}",
-                           lambda: menu.apply(status(ctx.reg, cenv)["items"])))
+        def write():
+            fresh = status(ctx.reg, cenv)["items"]
+            menu.apply(fresh)
+            steps.apply(fresh, ctx.reg)
+        acts.append(Action(NAME, f"update the / menu and on-demand lines in {len(pending)} SKILL.md file{'' if len(pending) == 1 else 's'}", write))
     return acts
 
 
@@ -285,5 +286,8 @@ def down(ctx) -> None:
             ctx.warnings.append(f"could not uninstall {key}: {out}")
     from .. import menu
     from ..status import status
-    menu.apply(status(ctx.base, ctx.cenv)["items"])  # the / menu as the personal setup has it
+    from .. import steps
+    items = status(ctx.base, ctx.cenv)["items"]
+    menu.apply(items)  # the / menu as the personal setup has it
+    steps.apply(items + status(ctx.reg, ctx.cenv)["items"], ctx.base)  # and no on-demand lines
     ctx.ledger[NAME] = {}

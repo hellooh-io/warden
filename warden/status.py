@@ -128,6 +128,8 @@ def _mark_repo(items, cfg, reg) -> None:
     from .repo_config import group_of
     agents = (cfg.agents or ["claude-code"]) if cfg is not None else ["claude-code"]
     on_demand = set(getattr(reg, "on_demand", []))
+    native_steps = getattr(reg, "native_steps", {}) or {}
+    hidden_names = set(getattr(reg, "hidden", []))
     for i in items:
         plugin = i.get("plugin") if i["kind"] == "skill" else None
         declared = cfg is not None and (
@@ -138,7 +140,9 @@ def _mark_repo(items, cfg, reg) -> None:
         i["group"] = group_of(cfg, i["kind"], i["name"], plugin) if cfg is not None else "other"
         i["agents"] = list(agents) if declared else ["claude-code"]
         if i["kind"] == "skill":
-            i["visibility"] = ("hidden" if i["state"] == "hidden"
+            if i.get("ref") in native_steps:  # a native plugin's skill warden serves on demand (warden/steps.py)
+                i["state"] = "native"
+            i["visibility"] = ("hidden" if _names(i) & hidden_names
                                else "on-demand" if (_names(i) & on_demand or i["workflows"]) else "listed")
 
 

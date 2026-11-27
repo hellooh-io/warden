@@ -30,6 +30,10 @@ class Registry:
     repo: Any = None
     # Skill refs a repo declares on-demand: out of the model's listing, loaded by name.
     on_demand: list[str] = field(default_factory=list)
+    # The on-demand skills (a repo workflow's steps, and skills the repo marks on-demand) that a native
+    # plugin ships: ref -> SKILL.md. warden serves them (use_skill, search) and takes them out of Claude
+    # Code's skill list (warden/steps.py).
+    native_steps: dict = field(default_factory=dict)
 
 def load_registry(path=None) -> Registry:
     p = writable_config_path() if path is None else pathlib.Path(path)
@@ -166,8 +170,31 @@ def effective(reg: Registry, cfg, cenv=None) -> Registry:
             if d not in out.skill_dirs:
                 out.skill_dirs.append(d)
     if cenv is not None:
+        _add_native_steps(out, cfg, cenv)
         for key, p in cfg.plugins.items():
             root = cenv.plugin_root(key) if p["state"] == "warden" else None
             if root and (root / "skills").is_dir() and str((root / "skills").resolve()) not in out.skill_dirs:
                 out.skill_dirs.append(str((root / "skills").resolve()))
     return out
+
+
+def _add_native_steps(out, cfg, cenv) -> None:
+    """Each on-demand skill (a repo workflow's step, or one the repo marks on-demand) that a native
+    (enabled, not behind warden) plugin ships: its folder joins the skill dirs, so warden's use_skill
+    loads it, and its ref joins ``native_steps``."""
+    enabled = cenv.enabled_plugins(cfg.root)
+    installed = set(cenv._read_json(cenv.installed_plugins).get("plugins") or {}) | set(cfg.plugins) | set(enabled)
+    by_bare = {k.split("@")[0]: k for k in sorted(installed)}
+    wanted = {s for kids in cfg.workflows.values() for s in kids if (cfg.skills.get(s) or {}).get("visibility") != "listed"}
+    wanted |= {r for r, s in cfg.skills.items() if s.get("visibility") == "on-demand"}
+    for step in wanted:
+        bare, _, name = step.partition(":")
+        key = by_bare.get(bare) if name else None
+        if key is None or (cfg.plugins.get(key) or {}).get("state", "native") != "native" or enabled.get(key) is False:
+            continue
+        root = cenv.plugin_root(key)
+        md = root / "skills" / name / "SKILL.md" if root else None
+        if md is not None and md.is_file():
+            out.native_steps[step] = str(md)
+            if str(md.parent) not in out.skill_dirs:
+                out.skill_dirs.append(str(md.parent))

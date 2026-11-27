@@ -293,10 +293,14 @@ def _run_claude_side(cmd, args, reg, cenv, now) -> int:
 
 
 def _apply_menu(reg, cenv, quiet=True) -> int:
-    """Writes or removes warden's `user-invocable: false` line in each skill's SKILL.md to match its menu state."""
+    """Writes or removes warden's `user-invocable: false` line in each skill's SKILL.md to match its menu state,
+    and the on-demand marks and workflow notes of warden/steps.py."""
     from .menu import apply
     from .status import status
-    changed = apply(status(R.effective(reg, _CTX["repo"], cenv), cenv)["items"])
+    from . import steps
+    eff = R.effective(reg, _CTX["repo"], cenv)
+    items = status(eff, cenv)["items"]
+    changed = sorted(set(apply(items)) | set(steps.apply(items, eff)))
     if changed or not quiet:
         print(f"/ menu: updated {len(changed)} skill file{'' if len(changed) == 1 else 's'}; run /reload-plugins to apply")
     return 0

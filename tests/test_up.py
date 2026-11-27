@@ -69,6 +69,11 @@ class UpTests(unittest.TestCase):
         (self.repo / ".warden" / "warden.toml").write_text(TOML)
         self.env = {"WARDEN_CONFIG": str(base / "cfg" / "config.json")}
         self.claude = FakeClaude(self.home)
+        lead = self.home / ".claude" / "plugins" / "cache" / "other-market" / "beta" / "2.0.0" / "skills" / "lead"
+        lead.mkdir(parents=True)
+        (lead / "SKILL.md").write_text("---\nname: lead\ndescription: leads\n---\nRun beta.")
+        (self.repo / ".warden" / "workflows").mkdir()
+        (self.repo / ".warden" / "workflows" / "lead.toml").write_text('skill = "beta:lead"\nsteps = ["beta:beta"]\n')
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -108,6 +113,11 @@ class UpTests(unittest.TestCase):
         md = self.home / ".claude" / "skills" / "myskill" / "SKILL.md"
         self.assertIn("user-invocable: false", md.read_text())
         self.assertIn(".claude/settings.local.json", (self.repo / ".git" / "info" / "exclude").read_text())
+        # A native plugin's workflow step: out of Claude Code's skill list, served by warden, named by its workflow.
+        beta = self.home / ".claude" / "plugins" / "cache" / "other-market" / "beta" / "2.0.0" / "skills"
+        self.assertIn("disable-model-invocation: true  # warden", (beta / "beta" / "SKILL.md").read_text())
+        self.assertIn("- beta:beta: does beta things", (beta / "lead" / "SKILL.md").read_text())
+        self.assertIn("use_skill", (beta / "lead" / "SKILL.md").read_text())
 
         rc, out = self.w("up", "--check")
         self.assertEqual(rc, 0, out)
@@ -119,6 +129,8 @@ class UpTests(unittest.TestCase):
         self.assertEqual(self.project_mcp(), {})
         self.assertIn(["claude", "plugin", "uninstall", "gamma@example-market", "--scope", "local"], self.claude.calls)
         self.assertNotIn("user-invocable", md.read_text())
+        self.assertEqual((beta / "lead" / "SKILL.md").read_text(), "---\nname: lead\ndescription: leads\n---\nRun beta.")
+        self.assertNotIn("disable-model-invocation", (beta / "beta" / "SKILL.md").read_text())
 
     def test_a_menu_change_needs_no_new_allow_but_a_new_command_does(self):
         self.w("allow"); self.w("up")

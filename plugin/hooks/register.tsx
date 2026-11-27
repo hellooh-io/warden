@@ -264,7 +264,8 @@ export const register: Register = (on, options) => {
     const status = await $.warden.status({}).catch(() => null)
     const skills = (status?.items ?? []).filter(i => i.kind === 'skill')
     const flow = skills.find(i => i.children?.length && (i.ref === e.skill || i.name === e.skill))
-    if (!flow) return next(e)
+    // A workflow `warden up` already gave a note (its steps load through warden's use_skill) keeps that one.
+    if (!flow || e.text.includes('<!-- warden:steps -->')) return next(e)
     const lines = (flow.children ?? []).map(c => {
       const step = skills.find(i => i.ref === c)
       return `- ${c}${step?.description ? `: ${step.description.slice(0, 200)}` : ''}`
