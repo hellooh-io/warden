@@ -249,6 +249,19 @@ export const register: Register = (on, options) => {
     return { text: 'warden is open beside the chat.', isTextDisplayOnly: true as const }
   })
 
+  // The host standard: any plugin's pane that draws an empty Box keyed `warden-slot` gets warden drawn in it.
+  on('ui.render', { component: 'Pane', plugin: '*' }, async ($, e, next) => {
+    const tree = await next(e)
+    if (e.plugin === 'warden') return tree
+    const slot = findSlot(tree)
+    if (!slot) return tree
+    const resolved = $.ui.resolve(e)
+    const { Box, Text, Button, Select, Input, Markdown } = resolved
+    const Svg = e.surface !== 'terminal' && 'Svg' in resolved ? (resolved.Svg as SvgEl) : undefined
+    slot.children = [await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg }, e.plugin)]
+    return tree
+  })
+
   on('ui.render', { component: 'Pane', requestId: PANE }, async ($, e) => {
     const resolved = $.ui.resolve(e)
     const { Box, Text, Button, Select, Input, Markdown } = resolved
@@ -259,6 +272,18 @@ export const register: Register = (on, options) => {
       </Box>
     )
   })
+}
+
+/** The Box a host keyed `warden-slot`, anywhere in its tree. */
+function findSlot(node: unknown): { children?: unknown[] } | null {
+  if (!node || typeof node !== 'object') return null
+  const n = node as { type?: string; props?: { key?: string }; key?: string; children?: unknown[] }
+  if (n.key === 'warden-slot' || n.props?.key === 'warden-slot') return n
+  for (const c of n.children ?? []) {
+    const hit = findSlot(c)
+    if (hit) return hit
+  }
+  return null
 }
 
 // Native controls only: the desktop app draws Button and Select as its own macOS controls.
@@ -310,7 +335,7 @@ const titleOf = (item: WardenItem) => {
 }
 
 /** The view warden's pane draws. A host draws its own tab from `$.warden` (see types/index.d.ts). */
-export async function wardenView($: EngineInterface, els: Els) {
+export async function wardenView($: EngineInterface, els: Els, host?: string) {
   const { Box, Text, Button } = els
   const seen = await read($, rev)
   const status = await $.warden.status({ refresh: seen !== lastRev })
@@ -331,7 +356,7 @@ export async function wardenView($: EngineInterface, els: Els) {
   const picked = (await read($, tab)) as (typeof TABS)[number][0]
   const body =
     picked === 'skills' ? await skillsView($, els, status)
-    : await listView($, els, status, picked === 'mcp' ? 'mcp' : 'plugin')
+    : await listView($, els, status, picked === 'mcp' ? 'mcp' : 'plugin', host)
   return (
     <Box flexDirection="column" gap={2}>
       <Box flexDirection="column">
@@ -409,11 +434,13 @@ const card = (els: Els, key: string, title: string, children: unknown[]) => {
 }
 
 /** Plugins or MCP servers: one card of rows. */
-async function listView($: EngineInterface, els: Els, status: WardenStatus, kind: WardenItem['kind']) {
+async function listView($: EngineInterface, els: Els, status: WardenStatus, kind: WardenItem['kind'], host?: string) {
   const running = await read($, busy)
   const items = status.items.filter(i => i.kind === kind)
   if (items.length === 0) return <els.Text dimColor>Nothing here.</els.Text>
-  return card(els, '', '', items.map(i => itemRow($, els, i, running)))
+  // warden, and the plugin drawing it, stay native: moving either would take this view away.
+  const keep = (i: WardenItem) => i.kind === 'plugin' && [PANE, host].includes(bare(i.name.split('@')[0] ?? ''))
+  return card(els, '', '', items.map(i => itemRow($, els, i, running, keep(i) ? { noPicker: true, hint: 'Native · runs this view' } : {})))
 }
 
 /** The first sentence of a description, for a quiet one-line subtitle. */

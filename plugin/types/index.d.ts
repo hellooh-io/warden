@@ -1,7 +1,13 @@
-// The warden integration contract. A host mod that shows warden as a tab calls
-// `Promise.resolve().then(() => $.warden.status({})).catch(() => null)` while drawing and shows the
-// tab only when that is not null (where warden is not loaded the call throws), and calls
-// `$.warden.move()` / `$.warden.autoStart()` the same way from its own button handlers.
+// The warden host standard. Any plugin's pane becomes a place warden manages plugins, skills and MCP
+// servers by drawing one empty Box keyed `warden-slot` where warden should go:
+//
+//   <Box key="warden-slot" />
+//
+// warden's `ui.render` hook on every Pane fills it with its own view, whose controls stay warden's.
+// The plugin drawing the pane, and warden, are kept native there. To show the slot only where warden
+// is loaded, test `Promise.resolve().then(() => $.warden.status({})).catch(() => null)`: where warden is
+// not loaded the call throws. A host needs no `dependencies` entry. `$.warden` below is for a host
+// that wants the data itself.
 
 /** Where an item is exposed. `off`: an installed plugin that is disabled and not behind warden. */
 export type WardenPlace = 'native' | 'warden' | 'hidden' | 'off'
