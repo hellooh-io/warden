@@ -744,6 +744,9 @@ visibility = "warden"                     # native | warden | off
 
 [agents]
 targets = ["claude-code", "codex"]        # default: every agent found on this machine
+
+[agents."claude-code"]
+hide_plugin_steps = true                  # see below; off by default
 ```
 
 ```toml
@@ -772,12 +775,20 @@ What each agent gets:
 | Plugins | `claude plugin install --scope local`; native and off in the repo's `.claude/settings.local.json` | A native plugin's skills linked into `.agents/skills`. A plugin Codex enables itself stays on everywhere until `warden codex manage` hands it over | Through warden's MCP server |
 | MCP servers | The repo's local scope in `~/.claude.json` | A marked block in `.codex/config.toml` (read once the project is trusted in Codex: `warden allow --codex`) | Behind warden |
 | Plugin hooks | A plugin behind warden: copied into the repo's `.claude/settings.local.json` | Copied into `.codex/hooks.json`, run once you approve them in Codex. An event Codex lacks is left out; tool matchers use Claude Code tool names | None |
-| On demand | A native plugin's skill: a marked `disable-model-invocation` line, served by warden's `use_skill`, and its workflow's SKILL.md names it. `skillOverrides` for project skills | Codex's `allow_implicit_invocation: false`, with a copied SKILL.md; a workflow's copy names its steps' files | Workflow steps stay out of `search`; `use_skill` on the workflow lists them |
+| On demand | A native plugin's skill: the warden mod, or with `hide_plugin_steps` a marked `disable-model-invocation` line, served by warden's `use_skill`, and its workflow's SKILL.md names it. `skillOverrides` for project skills | Codex's `allow_implicit_invocation: false`, with a copied SKILL.md; a workflow's copy names its steps' files | Workflow steps stay out of `search`; `use_skill` on the workflow lists them |
 | `/` menu | The skill's `user-invocable` line | None | None |
 
 The SKILL.md lines (the `/` menu and on-demand ones) are in the shared plugin
 cache, so they follow the repo a session starts in: a SessionStart hook in
 the repo reapplies them, and a session elsewhere takes them out.
+
+`hide_plugin_steps` is off by default because Claude Code reads the
+on-demand line on every Skill call. While it is on, a session open in another
+repo at the same time cannot load that step through the Skill tool, and has no
+warden server to load it from. Turn it on where no other session uses those
+plugins, or load the warden mod, which hides steps per session. Nothing is
+marked unless warden's MCP server is registered, since a marked step loads
+only through warden.
 
 Files that hold this machine's paths are kept out of git through
 `.git/info/exclude`.

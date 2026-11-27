@@ -201,6 +201,9 @@ def run(argv, env=None, home=None, now=None, cwd=None, runner=None) -> int:
         from .adapters import codex as CX
         for key in args.plugins:
             CX.manage(cenv.home, reg, key, args.action == "manage")
+            if args.action == "manage" and cenv.plugin_root(key) is None:
+                print(f"warden: {key} is not in Claude Code's plugin cache, so warden links its skills from Codex's "
+                      "cache but cannot carry its hooks or MCP servers", file=sys.stderr)
         R.save_registry(reg)
         print(f"codex plugins warden manages: {', '.join(reg.codex_managed) or '(none)'}; run `warden up` in each repo")
         return 0
@@ -316,10 +319,18 @@ def _apply_menu(reg, cenv, quiet=True) -> int:
     from . import steps
     eff = R.effective(reg, _CTX["repo"], cenv)
     items = status(eff, cenv)["items"]
-    changed = sorted(set(apply(items)) | set(steps.apply(items, eff)))
+    changed = sorted(set(apply(items)) | set(steps.apply(items, eff, served=_serves(cenv, _CTX["repo"]))))
     if changed or not quiet:
         print(f"/ menu: updated {len(changed)} skill file{'' if len(changed) == 1 else 's'}; run /reload-plugins to apply")
     return 0
+
+
+def _serves(cenv, cfg) -> bool:
+    """Whether warden's MCP server is registered where a session in this repo runs (user scope, or the repo's)."""
+    if cfg is None:
+        return False
+    d = cenv._read_json(cenv.claude_json)
+    return "warden" in (d.get("mcpServers") or {}) or "warden" in (((d.get("projects") or {}).get(str(cfg.root)) or {}).get("mcpServers") or {})
 
 
 def _run_hide(args, reg, hide: bool) -> int:

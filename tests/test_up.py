@@ -25,6 +25,9 @@ menu = false
 
 [agents]
 targets = ["claude-code"]
+
+[agents."claude-code"]
+hide_plugin_steps = true
 """
 
 
@@ -131,6 +134,24 @@ class UpTests(unittest.TestCase):
         self.assertNotIn("user-invocable", md.read_text())
         self.assertEqual((beta / "lead" / "SKILL.md").read_text(), "---\nname: lead\ndescription: leads\n---\nRun beta.")
         self.assertNotIn("disable-model-invocation", (beta / "beta" / "SKILL.md").read_text())
+
+    def test_steps_stay_listed_without_the_opt_in_or_a_server(self):
+        from unittest import mock
+        toml = (self.repo / ".warden" / "warden.toml").read_text()
+        beta = self.home / ".claude" / "plugins" / "cache" / "other-market" / "beta" / "2.0.0" / "skills" / "beta" / "SKILL.md"
+        (self.repo / ".warden" / "warden.toml").write_text(toml.replace("hide_plugin_steps = true", "hide_plugin_steps = false"))
+        self.w("allow")
+        rc, out = self.w("up")
+        self.assertIn("beta:beta stays in Claude Code's skill list", out)
+        self.assertNotIn("disable-model-invocation", beta.read_text())
+        self.w("down")
+        (self.repo / ".warden" / "warden.toml").write_text(toml.replace(
+            'state = "warden"', 'state = "native"').replace('[mcp.search]\ncommand = "srv"\nargs = ["--x"]\n', ""))
+        self.w("allow")
+        with mock.patch("importlib.util.find_spec", return_value=None):
+            rc, out = self.w("up")
+        self.assertIn("cannot run here", out)
+        self.assertNotIn("disable-model-invocation", beta.read_text())
 
     def test_a_menu_change_needs_no_new_allow_but_a_new_command_does(self):
         self.w("allow"); self.w("up")

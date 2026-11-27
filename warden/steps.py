@@ -7,6 +7,11 @@ refuses it, so warden's MCP server serves the step instead (``registry.native_st
 workflow's SKILL.md gets a marked note naming each step to load with warden's ``use_skill``. Like the
 / menu line, this follows the repo a session starts in: `warden menu apply` (the repo's SessionStart
 hook, and the mod) writes it for this repo and takes it out everywhere else.
+
+Claude Code reads the mark on every Skill call (checked: a mark written mid-session refuses the next
+call), so another session open at the same time in another repo, with no warden server, could not load
+the step. That is why a repo turns this on with ``[agents."claude-code"] hide_plugin_steps = true``, and
+why nothing is marked unless warden's MCP server is registered where the session runs.
 """
 import pathlib
 
@@ -25,9 +30,10 @@ def note(steps) -> str:
     return "\n".join(lines + ["", NOTE_END])
 
 
-def wanted(items, reg) -> tuple[set, dict]:
-    """(SKILL.md paths to mark, workflow SKILL.md path -> note) for the effective registry ``reg``."""
-    native = getattr(reg, "native_steps", {}) or {}
+def wanted(items, reg, served=True) -> tuple[set, dict]:
+    """(SKILL.md paths to mark, workflow SKILL.md path -> note) for the effective registry ``reg``. With no
+    warden server to load them (``served`` false) nothing is marked: a marked step would not load at all."""
+    native = (getattr(reg, "native_steps", {}) or {}) if served else {}
     marks = set(native.values())
     skills = [i for i in items if i["kind"] == "skill"]
     notes = {}
@@ -48,10 +54,10 @@ def _strip_note(body: str) -> str:
     return body[:i] + body[j + 1 if body[j:j + 1] == "\n" else j:]
 
 
-def apply(items, reg, dry=False) -> list[str]:
+def apply(items, reg, dry=False, served=True) -> list[str]:
     """Makes every listed SKILL.md carry exactly the marks and notes ``wanted`` asks for; returns the
     paths it changed (with ``dry``, would change)."""
-    marks, notes = wanted(items, reg)
+    marks, notes = wanted(items, reg, served)
     paths = {i["path"] for i in items if i["kind"] == "skill" and i.get("path")} | marks | set(notes)
     changed = []
     for path in sorted(paths):

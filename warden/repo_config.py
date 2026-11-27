@@ -28,6 +28,9 @@ class RepoConfig:
     skills: dict = field(default_factory=dict)     # ref -> {visibility?, menu?}
     mcp: dict = field(default_factory=dict)        # name -> {command|url, args, env, visibility, group?}
     agents: list = field(default_factory=list)     # declared targets; empty means every detected agent
+    # [agents."claude-code"] hide_plugin_steps: take a native plugin's on-demand skills out of Claude Code's
+    # list with no mod (warden/steps.py). Off by default: the mark is in the shared plugin cache.
+    claude_hide_steps: bool = False
     workflows: dict = field(default_factory=dict)  # workflow skill ref -> [step refs]
     routers: list = field(default_factory=list)    # workflows that run one of their steps
     files: list = field(default_factory=list)      # the files read, for the trust hash
@@ -91,6 +94,11 @@ def load(root) -> RepoConfig:
         entry["visibility"] = _choice(m.get("visibility", "native"), MCP_VISIBILITY, path, f"{where}.visibility")
         cfg.mcp[name] = {**entry, **_group(m, path, where)}
     targets = (d.get("agents") or {}).get("targets", [])
+    cc = (d.get("agents") or {}).get("claude-code") or {}
+    _table(cc, path, 'agents."claude-code"')
+    if not isinstance(cc.get("hide_plugin_steps", False), bool):
+        raise ValueError(f'{path}: agents."claude-code".hide_plugin_steps must be true or false')
+    cfg.claude_hide_steps = cc.get("hide_plugin_steps", False)
     if not isinstance(targets, list):
         raise ValueError(f"{path}: agents.targets must be a list")
     cfg.agents = [_choice(t, AGENTS, path, "agents.targets") for t in targets]

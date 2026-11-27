@@ -155,11 +155,15 @@ def plan(ctx) -> list:
               or bool(getattr(ctx.reg, "native_steps", {})))
     user_has = SERVER in (_claude_json(ctx).get("mcpServers") or {})
     current = _project_mcp(ctx).get(SERVER)
+    can_serve = importlib.util.find_spec("mcp") is not None
+    serves = user_has or current is not None or (behind and can_serve)
     if behind and not user_has and current != _warden_value(ctx):
-        if importlib.util.find_spec("mcp") is None:
-            ctx.warnings.append("warden's MCP server needs the `mcp` package in this Python; install warden with pip")
-        acts.append(Action(NAME, "register warden's MCP server for this repo",
-                           lambda: _write_mcp(ctx, SERVER, _warden_value(ctx))))
+        if not can_serve:
+            ctx.warnings.append("warden's MCP server needs the `mcp` package in this Python (pip install warden); "
+                                "not registered, so nothing waits on it")
+        else:
+            acts.append(Action(NAME, "register warden's MCP server for this repo",
+                               lambda: _write_mcp(ctx, SERVER, _warden_value(ctx))))
     elif not behind and SERVER in led.get("mcp", {}):
         acts.append(Action(NAME, "remove warden's MCP server from this repo", lambda: _write_mcp(ctx, SERVER, None)))
 
@@ -186,6 +190,16 @@ def plan(ctx) -> list:
         acts.append(Action(NAME, f"set skillOverrides for {', '.join(sorted(want_over)) or 'no skills'}",
                            lambda: _sync_overrides(ctx, want_over)))
 
+    if not cfg.claude_hide_steps:
+        steps_of = {r for kids in cfg.workflows.values() for r in kids} | {r for r, v in cfg.skills.items() if v.get("visibility") == "on-demand"}
+        native = [r for r in sorted(steps_of) if ":" in r and (cfg.plugins.get(next((k for k in cfg.plugins if k.split("@")[0] == r.split(":")[0]), ""), {}) or {}).get("state", "native") == "native"]
+        if native:
+            ctx.warnings.append(f"{', '.join(native)} stay{'s' if len(native) == 1 else ''} in Claude Code's skill list unless the warden mod is loaded. "
+                                '[agents."claude-code"] hide_plugin_steps = true takes them out with no mod, through the shared plugin cache, '
+                                "so a session open in another repo at the same time cannot load them")
+    elif not serves:
+        ctx.warnings.append("hide_plugin_steps is on, but warden's MCP server cannot run here, so the steps stay listed")
+
     # The / menu: the SKILL.md lines now, and a SessionStart hook that puts this repo's back.
     wants_menu = bool(cfg.workflows) or any("menu" in s or "visibility" in s for s in cfg.skills.values())
     hook = [session_hook(ctx)] if wants_menu else []
@@ -195,12 +209,12 @@ def plan(ctx) -> list:
     from .. import menu, steps
     from ..status import status
     items = status(ctx.reg, cenv)["items"]
-    pending = set(menu.apply(items, dry=True)) | set(steps.apply(items, ctx.reg, dry=True))
+    pending = set(menu.apply(items, dry=True)) | set(steps.apply(items, ctx.reg, dry=True, served=serves))
     if pending:
         def write():
             fresh = status(ctx.reg, cenv)["items"]
             menu.apply(fresh)
-            steps.apply(fresh, ctx.reg)
+            steps.apply(fresh, ctx.reg, served=serves)
         acts.append(Action(NAME, f"update the / menu and on-demand lines in {len(pending)} SKILL.md file{'' if len(pending) == 1 else 's'}", write))
     return acts
 

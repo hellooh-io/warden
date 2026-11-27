@@ -172,7 +172,7 @@ def effective(reg: Registry, cfg, cenv=None) -> Registry:
             d = str((cfg.root / src["path"]).resolve())
             if d not in out.skill_dirs:
                 out.skill_dirs.append(d)
-    if cenv is not None:
+    if cenv is not None and getattr(cfg, "claude_hide_steps", False):
         _add_native_steps(out, cfg, cenv)
         for key, p in cfg.plugins.items():
             root = cenv.plugin_root(key) if p["state"] == "warden" else None
