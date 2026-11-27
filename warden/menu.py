@@ -21,8 +21,9 @@ def _split(text: str):
     return text[4:end].split("\n") if text[3:4] == "\n" else None, text[end:]
 
 
-def apply(items) -> list[str]:
-    """Sets each skill's marker to match its ``in_menu``; returns the SKILL.md paths it changed."""
+def apply(items, dry=False) -> list[str]:
+    """Sets each skill's marker to match its ``in_menu``; returns the SKILL.md paths it changed (with
+    ``dry``, would change, writing nothing)."""
     changed, done = [], set()
     for item in items:
         path = item.get("path")
@@ -46,6 +47,9 @@ def apply(items) -> list[str]:
         elif not hide and ours:
             lines = [l for l in lines if l != MARK]
         else:
+            continue
+        if dry:
+            changed.append(path)
             continue
         try:
             f.write_text("---\n" + "\n".join(lines) + rest, encoding="utf-8")

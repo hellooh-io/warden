@@ -26,6 +26,11 @@ def build_parser():
     mn = sub.add_parser("menu", help="whether skills show in Claude Code's / menu (the warden mod applies it)")
     mn.add_argument("action", choices=["show", "hide", "reset", "apply"])
     mn.add_argument("names", nargs="*", help="plugin:name or a bare name (none for apply)")
+    upp = sub.add_parser("up", help="make each agent match the repo's .warden/ (installs, settings, hooks, menu)")
+    upp.add_argument("--check", action="store_true", help="print what would change; exit 1 if anything would")
+    sub.add_parser("allow", help="approve this repo's .warden/ as it is now, so `warden up` may install and run it")
+    sub.add_parser("lock", help="record what each of the repo's plugins resolved to in .warden/warden.lock")
+    sub.add_parser("down", help="take out everything `warden up` wrote for this repo")
     sub.add_parser("status", help="JSON: every plugin, skill and MCP server, and where it is exposed")
     for verb, about in (("hide", "keep skills out of search and route (use_skill still loads them)"),
                         ("unhide", "show hidden skills in search and route again")):
@@ -131,7 +136,7 @@ def _expand_greedy(argv):
             out.append(tok); i += 1
     return out
 
-def run(argv, env=None, home=None, now=None, cwd=None) -> int:
+def run(argv, env=None, home=None, now=None, cwd=None, runner=None) -> int:
     import os, pathlib
     env = os.environ if env is None else env
     now = now or _now
@@ -176,6 +181,8 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
         R.save_registry(reg)
         print(f"menu: {', '.join(f'{k}={v}' for k, v in reg.menu.items()) or '(defaults)'}")
         return _apply_menu(reg, cenv)
+    if cmd in ("up", "allow", "lock", "down"):
+        return _run_repo(cmd, args, reg, cenv, env, cwd, runner)
     if cmd == "status":
         from .status import status
         print(json.dumps(status(R.effective(reg, _CTX["repo"], cenv), cenv), indent=2)); return 0
@@ -194,6 +201,28 @@ def run(argv, env=None, home=None, now=None, cwd=None) -> int:
     if cmd == "auto-start":
         return _run_auto_start(args, reg)
     return 2
+
+def _run_repo(cmd, args, reg, cenv, env, cwd, runner) -> int:
+    """up, allow, lock and down: the repo's .warden/ against each agent's own files."""
+    from . import repo_config, up as U
+    root = repo_config.find(cwd, env)
+    if root is None:
+        print("warden: no .warden/warden.toml here or above", file=sys.stderr); return 2
+    try:
+        cfg = repo_config.load(root)
+        ctx = U.Ctx(cfg=cfg, reg=R.effective(reg, cfg, cenv), base=reg, cenv=cenv, home=cenv.home,
+                    config_dir=writable_config_path(env=env).parent, runner=runner or U.default_runner,
+                    ledger=U.load_ledger(writable_config_path(env=env).parent, root))
+        if cmd == "allow":
+            U.allow(ctx.config_dir, cfg); print(f"allowed {root / repo_config.DIR} as it is now"); return 0
+        if cmd == "lock":
+            found = U.write_lock(ctx); print(f"locked {len(found)} plugin{'' if len(found) == 1 else 's'}"); return 0
+        if cmd == "down":
+            return U.down(ctx)
+        return U.up(ctx, check=args.check)
+    except ValueError as exc:
+        print(f"warden: {exc}", file=sys.stderr); return 2
+
 
 # The repo `run` found (its .warden/), for the readers deep in the command handlers.
 _CTX = {"repo": None}
