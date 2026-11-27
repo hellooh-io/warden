@@ -106,6 +106,30 @@ class ServerToolTests(unittest.TestCase):
 
         asyncio.run(run())
 
+    def test_a_repo_warden_dir_adds_its_skills_workflows_and_hides(self):
+        server = self.server
+        repo = self.home / "repo"
+        for name, body in {"router": "Route it.", "step": "Do the step.", "secret": "Hidden."}.items():
+            d = repo / "skills" / name
+            d.mkdir(parents=True)
+            (d / "SKILL.md").write_text(f"---\nname: {name}\ndescription: the {name}\n---\n{body}")
+        (repo / ".warden" / "workflows").mkdir(parents=True)
+        (repo / ".warden" / "warden.toml").write_text(
+            '[sources.local]\ntype = "path"\npath = "skills"\n\n[skills."secret"]\nvisibility = "hidden"\n')
+        (repo / ".warden" / "workflows" / "router.toml").write_text('runs = "one"\nsteps = ["step"]\n')
+
+        async def run():
+            with mock.patch.dict(os.environ, {"WARDEN_REPO": str(repo)}):
+                async with server.lifespan(server.mcp):
+                    found = {h["name"] for h in server.search("the", limit=10)}
+                    self.assertIn("router", found)
+                    self.assertNotIn("secret", found)
+                    self.assertNotIn("step", found)
+                    self.assertIn("- step: the step", server.use_skill("router"))
+                    self.assertIn("Hidden.", server.use_skill("secret"))
+
+        asyncio.run(run())
+
     # -- search ------------------------------------------------------------ #
     def test_search_returns_catalog_hits(self):
         server = self.server

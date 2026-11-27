@@ -34,6 +34,21 @@ SKILLS: list[dict[str, Any]] = []
 CATALOG: list[dict[str, Any]] = []
 
 
+def _effective(reg=None):
+    """The personal registry with the repo's .warden/ laid over it (WARDEN_REPO, or the repo around the
+    working directory the client started warden in). A .warden/ that does not parse is reported and left out."""
+    from . import repo_config
+    reg = _R.load_registry() if reg is None else reg
+    root = repo_config.find()
+    if root is None:
+        return reg
+    try:
+        return _R.effective(reg, repo_config.load(root), _ClaudeEnv(None))
+    except ValueError as exc:
+        print(f"warden: ignoring {root}/.warden: {exc}", file=sys.stderr)
+        return reg
+
+
 @asynccontextmanager
 async def lifespan(_server: MCPServer):
     global CONFIG, SKILLS, CATALOG
@@ -41,7 +56,7 @@ async def lifespan(_server: MCPServer):
     # with no config file so an agent can bootstrap it via the `admin` tool. A
     # missing registry file yields an empty registry (no raise); malformed JSON
     # still raises via json.loads inside load_registry.
-    reg = _R.load_registry()
+    reg = _effective()
     CONFIG = {"mcp_servers": reg.mcp_servers, "skill_dirs": reg.skill_dirs}
     if not reg.mcp_servers and not reg.skill_dirs:
         print("warden: registry is empty; use the `admin` tool or `warden "
@@ -116,7 +131,7 @@ def _workflows(reg=None) -> dict:
     A block that does not validate (or a registry that will not load) means no hiding:
     warn, and never stop the server."""
     try:
-        reg = _R.load_registry() if reg is None else reg
+        reg = _effective() if reg is None else reg
         return _V.validate_workflows(reg.workflows, SKILLS)
     except Exception as exc:
         _V._note(f"workflows ignored ({exc}); fix it with `warden workflow set` or `warden workflow remove`.")
@@ -126,7 +141,7 @@ def _workflows(reg=None) -> dict:
 def _hidden(reg=None) -> list:
     """The registry's per-skill hidden list, read on every call like the workflows block."""
     try:
-        reg = _R.load_registry() if reg is None else reg
+        reg = _effective() if reg is None else reg
         return [n for n in reg.hidden if isinstance(n, str)]
     except Exception:
         return []
@@ -187,7 +202,8 @@ def route(task: str, context: dict[str, Any] | None = None,
     """
     reg = _R.load_registry()
     routing = _routing.load_routing(reg)
-    return _routing.plan_route(_V.visible(CATALOG, _workflows(reg), _hidden(reg)), task, context, routing, mode)
+    eff = _effective(reg)
+    return _routing.plan_route(_V.visible(CATALOG, _workflows(eff), _hidden(eff)), task, context, routing, mode)
 
 
 async def _rebuild_catalog() -> None:
@@ -201,6 +217,7 @@ async def _rebuild_catalog() -> None:
 
 def _sync_config_from(reg) -> None:
     # Mutate (not rebind) the lifespan-bound CONFIG dict so call_tool/search see it.
+    reg = _effective(reg)  # the repo's servers and skills stay in the live catalog
     CONFIG["mcp_servers"] = reg.mcp_servers
     CONFIG["skill_dirs"] = reg.skill_dirs
 
