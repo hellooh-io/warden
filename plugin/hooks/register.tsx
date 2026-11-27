@@ -21,7 +21,7 @@ const PLACE_HINT: Record<WardenPlace, string> = {
   off: 'installed but disabled',
 }
 
-type Run = (args: string[]) => Promise<{ ok: boolean; out: string }>
+type Run = (args: string[]) => Promise<{ ok: boolean; out: string; code?: number }>
 
 /**
  * The places a row's picker offers, in order: a plugin can also be Off, a skill Hidden. A plugin's
@@ -114,6 +114,8 @@ function makeWarden(run: Run): Warden {
     move: async ({ kind, name, to }) => {
       const item = (await status({})).items.find(i => i.kind === kind && i.name === name)
       if (!item) return { ok: false, message: `warden does not list ${kind} ${name}` }
+      if (item.group === 'required' && (to === 'off' || to === 'warden'))
+        return { ok: false, message: `${name} is required by this repo's .warden/; change it there` }
       const owner = item.plugin ? (await status({})).items.find(i => i.kind === 'plugin' && i.name === item.plugin) : undefined
       const movesPlugin = !!owner && (item.state === 'native' || to === 'native')
       const note = item.kind !== 'skill' || movesPlugin ? '; run /reload-plugins or restart Claude Code to apply' : ''
@@ -136,6 +138,29 @@ function makeWarden(run: Run): Warden {
         [steps.length ? ['workflow', 'set', workflow, ...steps] : ['workflow', 'remove', workflow]],
         steps.length ? `${bare(workflow)}: ${steps.length} step${steps.length === 1 ? '' : 's'}, kept out of context` : `${bare(workflow)} is no longer a workflow`,
       ),
+    up: async ({ allow, check }) => {
+      if (allow) {
+        const a = await run(['allow'])
+        if (!a.ok) return { ok: false, message: a.out.trim().split('\n').pop() || 'warden allow failed' }
+      }
+      const r = await run(check ? ['up', '--check'] : ['up'])
+      cache = null
+      await status({ refresh: true }).catch(() => undefined)
+      const plan = r.out.trim()
+      if (r.code === 3) return { ok: false, needsAllow: true, plan, message: "this repo's .warden/ installs or runs code; approve it to go on" }
+      if (check) return { ok: true, plan, message: r.code === 1 ? 'changes pending' : 'up to date' }
+      return { ok: r.ok, plan, message: r.ok ? 'up to date with .warden/; run /reload-plugins to apply' : plan.split('\n').pop() || 'warden up failed' }
+    },
+    add: async ({ plugin, state, group }) => {
+      const a = await run(['add', '--plugin', plugin, '--state', state ?? 'native', ...(group ? ['--group', group] : [])])
+      if (!a.ok) return { ok: false, message: a.out.trim().split('\n').pop() || 'warden add failed' }
+      const r = await run(['up'])
+      cache = null
+      await status({ refresh: true }).catch(() => undefined)
+      const plan = r.out.trim()
+      if (r.code === 3) return { ok: false, needsAllow: true, plan, message: `${plugin} is in .warden/; approve the repo to install it` }
+      return { ok: r.ok, plan, message: r.ok ? `${plugin}: added; run /reload-plugins to apply` : plan.split('\n').pop() || 'warden up failed' }
+    },
     applyMenu: async () => {
       const r = await run(['menu', 'apply'])
       return { ok: r.ok, message: r.out.trim().split('\n').pop() ?? '' }
@@ -191,7 +216,7 @@ export const register: Register = (on, options) => {
         const repo = await checkout()
         if (repo) r = await attempt(['python3', '-m', 'warden'], args, repo)
       }
-      return { ok: r.exitCode === 0, out: r.exitCode === 0 ? r.stdout : `${r.stderr}\n${r.stdout}` }
+      return { ok: r.exitCode === 0, out: r.exitCode === 0 ? r.stdout : `${r.stderr}\n${r.stdout}`, code: r.exitCode }
     }
     return { ...beneath, warden: makeWarden(run) }
   })
@@ -204,6 +229,11 @@ export const register: Register = (on, options) => {
     void $.warden
       .applyMenu({})
       .then(r => r.ok && !r.message.includes('updated 0') && $.ui.toast(`warden ${r.message}`))
+      .catch(() => undefined)
+    // In a repo with a .warden/, say when this machine does not match it yet (outside one, `up` refuses quietly).
+    void $.warden
+      .up({ check: true })
+      .then(r => r.ok && r.message === 'changes pending' && $.ui.toast("warden: this repo's .warden/ has changes to apply; run `warden up`"))
       .catch(() => undefined)
     return next(e)
   })
@@ -276,7 +306,9 @@ async function moveFromPane($: EngineInterface, item: WardenItem, to: WardenPlac
 /** The commands a workflow's steps answer to: `plugin:name` for a plugin's skill, the bare name otherwise. */
 async function workflowSteps($: EngineInterface): Promise<Set<string>> {
   const status = await $.warden.status({}).catch(() => null)
-  return new Set((status?.items ?? []).filter(i => i.kind === 'skill' && i.workflows?.length).map(i => i.ref ?? i.name))
+  return new Set(
+    (status?.items ?? []).filter(i => i.kind === 'skill' && (i.workflows?.length || i.visibility === 'on-demand')).map(i => i.ref ?? i.name),
+  )
 }
 
 const refOf = (i: WardenItem) => i.ref ?? i.name

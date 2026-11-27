@@ -1,7 +1,8 @@
 // The warden integration contract. A host mod that shows warden as a tab calls
 // `Promise.resolve().then(() => $.warden.status({})).catch(() => null)` while drawing and shows the
 // tab only when that is not null (where warden is not loaded the call throws), and calls
-// `$.warden.move()` / `$.warden.autoStart()` the same way from its own button handlers.
+// `$.warden.move()` / `$.warden.autoStart()` / `$.warden.up()` / `$.warden.add()` the same way from its own
+// button handlers. A move of a `required` item to Off or Warden answers ok: false.
 
 /** Where an item is exposed. `off`: an installed plugin that is disabled and not behind warden. */
 export type WardenPlace = 'native' | 'warden' | 'hidden' | 'off'
@@ -53,6 +54,9 @@ export type WardenStatus = {
 /** What a change answers: `ok`, and one line to show the person. */
 export type WardenOutcome = { ok: boolean; message: string }
 
+/** What `up` and `add` answer: `plan` is warden up's output; `needsAllow` when the repo must be approved first. */
+export type WardenUpOutcome = WardenOutcome & { plan?: string; needsAllow?: boolean }
+
 export type Warden = {
   /** The listing; cached until a change or `{ refresh: true }`. */
   status: (input: { refresh?: boolean }) => Promise<WardenStatus>
@@ -78,6 +82,14 @@ export type Warden = {
   setKind: (input: { workflow: string; kind: 'router' | 'sequence' }) => Promise<WardenOutcome>
   /** Workflows the skills imply (a skill whose SKILL.md names others), with `recommended` on the routers. */
   suggest: (input: { refresh?: boolean }) => Promise<WardenSuggestion[]>
+  /**
+   * Runs `warden up` in this session's repo, so every agent matches its `.warden/`. `allow` approves the repo's
+   * `.warden/` as it is first; without it, a `.warden/` that installs or runs code answers `needsAllow` with the
+   * plan, for the person to read. `check` changes nothing and says what would change.
+   */
+  up: (input: { allow?: boolean; check?: boolean }) => Promise<WardenUpOutcome>
+  /** Declares a plugin in the repo's `.warden/warden.toml` (a + button), then runs `up`. */
+  add: (input: { plugin: string; state?: 'native' | 'warden' | 'off'; group?: 'required' | 'suggested' }) => Promise<WardenUpOutcome>
   /** Loads a warden skill at every session start, or stops that. */
   autoStart: (input: { ref: string; on: boolean }) => Promise<WardenOutcome>
 }

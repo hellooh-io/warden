@@ -158,3 +158,30 @@ def _choice(v, allowed, path, where):
 
 def _group(t, path, where) -> dict:
     return {"group": _choice(t["group"], GROUPS, path, f"{where}.group")} if "group" in t else {}
+
+
+def set_plugin(root, key, state="native", group=None) -> None:
+    """Declares plugin ``key`` in ``.warden/warden.toml``: a new table at the end, or its own table rewritten
+    in place (the rest of the file, comments included, is left as it is)."""
+    if "@" not in key:
+        raise ValueError(f"{key}: a plugin is name@source")
+    path = pathlib.Path(root) / DIR / "warden.toml"
+    _choice(state, PLUGIN_STATES, path, "state")
+    if group is not None:
+        _choice(group, GROUPS, path, "group")
+    head = f'[plugins."{key}"]'
+    body = [head] + ([f'group = "{group}"'] if group else []) + [f'state = "{state}"']
+    lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
+    if head in (l.strip() for l in lines):
+        start = next(i for i, l in enumerate(lines) if l.strip() == head)
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+        if group is None:  # keep the group it had
+            body[1:1] = [l for l in lines[start + 1:end] if l.split("=", 1)[0].strip() == "group"]
+        tail = [""] if end < len(lines) else []
+        lines[start:end] = body + tail
+    else:
+        lines += ([""] if lines and lines[-1].strip() else []) + body
+    path.parent.mkdir(parents=True, exist_ok=True)
+    new = "\n".join(lines) + "\n"
+    tomllib.loads(new)
+    path.write_text(new, encoding="utf-8")

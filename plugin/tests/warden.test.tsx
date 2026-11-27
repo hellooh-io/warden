@@ -114,3 +114,42 @@ test('a workflow step leaves the / menu and the skill list, and its workflow nam
   const loaded = await $.skill.prompt({ skill: 'alpha:scoping', text: 'Route the request.' })
   expect(loaded.text).toContain('load it by this exact name with the Skill tool:\n- alpha:plan')
 })
+
+// A host mod that calls $.warden from its own hook, as a settings pane does.
+const host = {
+  name: 'host',
+  register(on: any) {
+    on('command.run', { command: 'probe' }, async ($: any) => {
+      const moved = await $.warden.move({ kind: 'plugin', name: 'alpha@mkt', to: 'off' })
+      const up = await $.warden.up({})
+      const allowed = await $.warden.up({ allow: true })
+      return { text: JSON.stringify({ moved, up, allowed }) }
+    })
+  },
+}
+
+test("a repo's required plugin will not move, up asks for approval, and an on-demand skill leaves the listing", { plugins: [host] }, async ($, on) => {
+  const items = [
+    { kind: 'plugin', name: 'alpha@mkt', state: 'native', migration: null, group: 'required', source: 'repo' },
+    { kind: 'skill', name: 'quiet', plugin: 'alpha@mkt', ref: 'alpha:quiet', state: 'native', workflows: [], children: [], in_menu: true, visibility: 'on-demand' },
+  ]
+  const calls: string[][] = []
+  on('process.run', (_$, e) => {
+    calls.push(e.argv.slice(1))
+    if (e.argv[1] === 'status') return ran(JSON.stringify({ registry: '/r', repo: '/repo', items }))
+    if (e.argv[1] === 'up') return ran('  ! [claude-code] install alpha@mkt for this repo', calls.some(c => c[0] === 'allow') ? 0 : 3)
+    return ran('ok')
+  })
+  on('prompt.attachment', (_$, e) => ({ text: e.text }))
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  await ui.unmount()
+  const r = JSON.parse(String((await $.command.run({ command: 'probe', args: '' } as never) as { text: string }).text))
+  expect(r.moved.ok).toBe(false)
+  expect(r.moved.message).toContain('required')
+  expect(r.up.needsAllow).toBe(true)
+  expect(r.up.plan).toContain('install alpha@mkt')
+  expect(r.allowed.ok).toBe(true)
+  expect(calls).toContainEqual(['allow'])
+  const listing = await $.prompt.attachment({ type: 'skill_listing', text: '- alpha:quiet: q\n- other: o', origin: { kind: 'engine' } } as never)
+  expect((listing as { text: string }).text).toBe('- other: o')
+})

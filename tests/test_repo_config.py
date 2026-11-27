@@ -73,6 +73,16 @@ class RepoConfigTests(unittest.TestCase):
         self.assertEqual(RC.find(self.repo / "deep" / "er", env={}), self.repo)
         self.assertIsNone(RC.find(pathlib.Path(self.tmp.name), env={}))
 
+    def test_set_plugin_adds_or_rewrites_its_table(self):
+        RC.set_plugin(self.repo, "delta@example-market", "warden", "suggested")
+        RC.set_plugin(self.repo, "alpha@example-market", "off")
+        text = (self.repo / ".warden" / "warden.toml").read_text()
+        self.assertIn('[sources.local]', text)  # the rest left alone
+        cfg = RC.load(self.repo)
+        self.assertEqual(cfg.plugins["delta@example-market"], {"state": "warden", "group": "suggested"})
+        self.assertEqual(cfg.plugins["alpha@example-market"], {"state": "off", "group": "required"})
+        self.assertEqual(cfg.skills["myskill"], {"menu": False})
+
     def test_bad_values_name_the_file(self):
         (self.repo / ".warden" / "warden.toml").write_text('[plugins."alpha@m"]\nstate = "on"\n')
         with self.assertRaisesRegex(ValueError, r"warden.toml.*state is 'on'"):

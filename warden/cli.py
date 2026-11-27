@@ -28,6 +28,10 @@ def build_parser():
     mn.add_argument("names", nargs="*", help="plugin:name or a bare name (none for apply)")
     upp = sub.add_parser("up", help="make each agent match the repo's .warden/ (installs, settings, hooks, menu)")
     upp.add_argument("--check", action="store_true", help="print what would change; exit 1 if anything would")
+    ad = sub.add_parser("add", help="declare a plugin in the repo's .warden/warden.toml (then run `warden up`)")
+    ad.add_argument("--plugin", required=True, help="name@source")
+    ad.add_argument("--state", choices=["native", "warden", "off"], default="native")
+    ad.add_argument("--group", choices=["required", "suggested"])
     sub.add_parser("allow", help="approve this repo's .warden/ as it is now, so `warden up` may install and run it")
     sub.add_parser("lock", help="record what each of the repo's plugins resolved to in .warden/warden.lock")
     sub.add_parser("down", help="take out everything `warden up` wrote for this repo")
@@ -181,6 +185,14 @@ def run(argv, env=None, home=None, now=None, cwd=None, runner=None) -> int:
         R.save_registry(reg)
         print(f"menu: {', '.join(f'{k}={v}' for k, v in reg.menu.items()) or '(defaults)'}")
         return _apply_menu(reg, cenv)
+    if cmd == "add":
+        from . import repo_config
+        root = repo_config.find(cwd, env) or pathlib.Path(cwd or os.getcwd()).resolve()
+        try:
+            repo_config.set_plugin(root, args.plugin, args.state, args.group)
+        except ValueError as exc:
+            print(f"warden: {exc}", file=sys.stderr); return 2
+        print(f"{args.plugin}: {args.state} in {root / repo_config.DIR / 'warden.toml'}"); return 0
     if cmd in ("up", "allow", "lock", "down"):
         return _run_repo(cmd, args, reg, cenv, env, cwd, runner)
     if cmd == "status":
