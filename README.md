@@ -636,15 +636,9 @@ native plugin's skill moves the whole plugin behind warden (and hides that one
 skill), and picking Native moves the whole plugin back. An MCP server picks Native or Warden.
 A warden skill also picks On demand or At session start (auto-start).
 
-**Workflows** tab, built like a shortcut: a tab per workflow, its flowchart,
-a **One of these** (a router) / **All, in order** switch, and its steps as a list
-edited in place: swap a step's skill, reorder with the arrows, remove with ✕, add
-with **+ Add step**. A step that is a workflow opens into its own page, with a
-way back. **+ New** starts one three ways: **Ask Claude** (a sentence; Haiku picks
-the steps from your skills, you see the chart, then Keep), one warden found in
-your skills (`warden workflow suggest`), or a skill you pick and add steps to.
-**Mermaid** shows the workflow as Mermaid to copy, or to paste one in and Save.
-`warden workflow set` and `warden workflow kind` do the writing.
+Workflows have no tab for now: `warden workflow set <workflow> <steps...>` and
+`warden workflow kind <workflow> router|sequence` write them, and `warden workflow suggest`
+lists the ones your skills imply.
 
 A step stays native, so nothing breaks, but the mod keeps it out of the skill
 listing the model reads (a `prompt.attachment` hook on `skill_listing`), which is

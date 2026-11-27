@@ -76,24 +76,10 @@ declare module 'claude-code' {
     warden: {
       /** Bumped after each change, so every drawing that reads it lists again. */
       rev: number
-      /** The pane's tab: plugins, workflows, skills, mcp or settings. */
+      /** The pane's tab: plugins, skills or mcp. */
       tab: string
       /** The item a change is running for, so its row shows it. */
       busy: string
-      /** The workflow whose steps the Skills tab is editing ('' for none). */
-      editing: string
-      /** Whether the Skills tab is waiting for the skill to make into a workflow. */
-      making: boolean
-      /** Whether the New page has been seen this session. */
-      looked: boolean
-      /** The Workflows tab's open workflow, after the ones drilled through ('new' for the New page). */
-      trail: string[]
-      /** Whether the open workflow shows its Mermaid. */
-      mermaidOpen: boolean
-      /** Claude's draft of a workflow, before Keep. */
-      draft: { workflow: string; runs: 'one' | 'all'; steps: string[] } | null
-      /** Whether Claude is drafting. */
-      drafting: boolean
     }
   }
 }
