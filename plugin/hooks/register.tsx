@@ -249,16 +249,22 @@ export const register: Register = (on, options) => {
     return { text: 'warden is open beside the chat.', isTextDisplayOnly: true as const }
   })
 
-  // The host standard: any plugin's pane that draws an empty Box keyed `warden-slot` gets warden drawn in it.
+  // The host standard: a plugin's pane draws `<Box key="warden-slot">{await next(e)}</Box>` and warden is
+  // drawn in it, whichever of the two hooks runs first. Above the host, warden finds the slot in the host's
+  // tree and fills it. Beneath it, the host's `next(e)` reaches warden with nothing beneath but the engine's
+  // own node (a pane's owner never asks beneath otherwise), and warden answers its view for the slot.
   on('ui.render', { component: 'Pane', plugin: '*' }, async ($, e, next) => {
     const tree = await next(e)
     if (e.plugin === 'warden') return tree
     const slot = findSlot(tree)
-    if (!slot) return tree
+    const engineOnly = (tree as { type?: string } | null)?.type === 'engine'
+    if (!slot && !engineOnly) return tree
     const resolved = $.ui.resolve(e)
     const { Box, Text, Button, Select, Input, Markdown } = resolved
     const Svg = e.surface !== 'terminal' && 'Svg' in resolved ? (resolved.Svg as SvgEl) : undefined
-    slot.children = [await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg }, e.plugin)]
+    const view = await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg }, e.plugin)
+    if (!slot) return view
+    slot.children = [view]
     return tree
   })
 

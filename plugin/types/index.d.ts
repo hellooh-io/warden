@@ -1,9 +1,10 @@
 // The warden host standard. Any plugin's pane becomes a place warden manages plugins, skills and MCP
-// servers by drawing one empty Box keyed `warden-slot` where warden should go:
+// servers by drawing, in its Pane hook (taking `next`), one Box keyed `warden-slot` holding `next(e)`:
 //
-//   <Box key="warden-slot" />
+//   <Box key="warden-slot">{await next(e)}</Box>
 //
-// warden's `ui.render` hook on every Pane fills it with its own view, whose controls stay warden's.
+// warden's `ui.render` hook on every Pane draws its own view there, above the host's hook (it fills the
+// Box) or beneath it (it answers that `next`). The view's controls stay warden's.
 // The plugin drawing the pane, and warden, are kept native there. To show the slot only where warden
 // is loaded, test `Promise.resolve().then(() => $.warden.status({})).catch(() => null)`: where warden is
 // not loaded the call throws. A host needs no `dependencies` entry. `$.warden` below is for a host

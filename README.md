@@ -669,16 +669,19 @@ command (the checkout's path, for a source checkout).
 ### The integration contract
 
 Any mod's pane can be the place warden manages plugins, skills and MCP servers,
-the way a package manager fills one spot for every project. The host draws one
-empty Box keyed `warden-slot` where warden should go:
+the way a package manager fills one spot for every project. Where warden should
+go, the host's Pane hook (taking `next`) draws one Box keyed `warden-slot` holding
+`await next(e)`:
 
 ```tsx
-<Box key="warden-slot" />
+<Box key="warden-slot">{await next(e)}</Box>
 ```
 
-warden hooks `ui.render` on every plugin's Pane, finds that Box, and draws its
-own view in it: the Plugins, Skills and MCP servers tabs and their pickers, which
-stay warden's controls. warden itself and the plugin whose pane it is are kept
+warden hooks `ui.render` on every plugin's Pane and draws its own view there,
+whichever hook runs first: above the host it finds the Box and fills it; beneath
+it, the host's `next(e)` reaches warden, which answers the view. That view is the
+Plugins, Skills and MCP servers tabs and their pickers, which stay warden's
+controls. warden itself and the plugin whose pane it is are kept
 native there, so nobody switches off the view they are using.
 
 A host follows two rules:
@@ -689,7 +692,7 @@ A host follows two rules:
    it is null without warden (and reading `$.warden` as a value fails
    `claude plugin validate`). Declare `warden: { status(input: {}): Promise<unknown> }`
    on `EngineInterface` in the host's own module for the type.
-2. Keep the slot empty. warden replaces its children.
+2. Draw the slot only while warden is loaded, and put nothing else in it.
 
 `$.warden` (typed in `plugin/types/index.d.ts`) also gives a host the data
 itself: `status`, `move`, `menu`, `setSteps`, `setKind`, `applyMenu`, `suggest`

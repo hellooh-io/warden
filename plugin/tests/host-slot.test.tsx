@@ -12,9 +12,9 @@ const ran = (stdout: string) => ({ value: { exitCode: 0, stdout, stderr: '', isS
 const host = {
   name: 'host',
   register(on: any) {
-    on('ui.render', { component: 'Pane', requestId: 'host' }, async ($: any, e: any) => {
+    on('ui.render', { component: 'Pane', requestId: 'host' }, async ($: any, e: any, next: any) => {
       const { Box, Text } = $.ui.resolve(e)
-      return h(Box, { flexDirection: 'column' }, h(Text, {}, 'Host settings'), h(Box, { key: 'warden-slot' }))
+      return h(Box, { flexDirection: 'column' }, h(Text, {}, 'Host settings'), h(Box, { key: 'warden-slot' }, await next(e)))
     })
   },
 }
