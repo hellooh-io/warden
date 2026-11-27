@@ -162,6 +162,11 @@ subcommand is `serve`.
 | `warden list` | Prints the registry as JSON. It shows the MCP servers, the skill directories, the migration ids, the workflows and the hidden-skill count, the skills-only plugins, and the managed hooks for each plugin. |
 | `warden migrate [--all] [--mcp ...] [--plugins ...] [--skills ...] [--apply] [--home <dir>]` | Moves MCP servers and Skills out of Claude Code. This is a dry run. Add `--apply` to make the changes. Add `--home <dir>` to use a different Claude home for a test. A plugin moves fully only when warden carries everything it ships; refer to [Migration from Claude Code](#migration-from-claude-code). |
 | `warden migrate --plugins <key...> --skills-only [--apply]` | Registers the plugins' skills in warden and keeps the plugins enabled. This does not cut Claude Code's own context: it gives warden's `search` and workflow hiding over those skills, and the plugins' commands, agents and other entry points keep working. |
+| `warden up [--check]` | Makes each agent match the repo's `.warden/`: installs, settings, hooks, MCP servers, skills and the `/` menu. `--check` changes nothing and exits 1 when something would change. Refer to [A repo's environment](#a-repos-environment-warden). |
+| `warden allow` | Approves the repo's `.warden/` as it is now, so `warden up` may install and run what it declares. |
+| `warden lock` | Records what each of the repo's plugins resolved to in `.warden/warden.lock`. |
+| `warden down` | Takes out everything `warden up` wrote for this repo. |
+| `warden add --plugin <name@source> [--state native\|warden\|off] [--group required\|suggested]` | Declares a plugin in the repo's `.warden/warden.toml`. |
 | `warden status` | Prints JSON: every plugin, skill and MCP server, and where each one is exposed (`native`, `warden`, `hidden`, `off`), with the migration that moved it. The editor mod reads this. Refer to [The Claude Code mod](#the-claude-code-mod). |
 | `warden hide <name...>` / `warden unhide <name...>` | Keeps skills out of `search` and `route`, or shows them again. A hidden skill still loads by name with `use_skill`. A name is a bare skill name or `plugin:name`. |
 | `warden menu show\|hide\|reset <name...>` | Whether skills show in Claude Code's `/` menu, applied by the warden mod. A workflow's step hides by default; `reset` goes back to that default. |
@@ -680,6 +685,13 @@ and calls warden for every change; warden never draws inside the host:
 | `$.warden.move({ kind, name, to })` | Moves one item to `native`, `warden` or `hidden`; answers `{ ok, message }`. |
 | `$.warden.autoStart({ ref, on })` | Turns auto-start on or off for a warden skill. |
 | `$.warden.menu({ ref, show })` | Shows a skill in the `/` menu, hides it, or (`null`) goes back to the default. |
+| `$.warden.up({ allow?, check? })` | Runs `warden up` in the session's repo. Answers `needsAllow` and the `plan` when the repo's `.warden/` must be approved first; call again with `allow: true` once the person has read it. |
+| `$.warden.add({ plugin, state?, group? })` | Declares a plugin in the repo's `.warden/` (a + button), then runs `up`. |
+
+In a repo with a `.warden/`, each listed item also carries `source` (`repo` or
+`personal`), `group` (`required`, `suggested` or `other`) and `agents`, and
+each skill a `visibility` (`listed`, `on-demand` or `hidden`). A host shows
+no Off or Warden move for a `required` item; `move` refuses one.
 
 A host follows four rules:
 
@@ -703,6 +715,67 @@ A host follows four rules:
 5. Moving an item back to native restores the migration that moved it, which
    also brings back everything else in that run (`warden import` moves many at
    once); `move` names them in its message.
+
+## A repo's environment (`.warden/`)
+
+A repo declares the skills, plugins and MCP servers it works with in a
+committed `.warden/` folder, and `warden up` sets up each agent to match, on
+any machine. It works from the CLI alone; the mod adds the pane and live
+changes on top.
+
+```toml
+# .warden/warden.toml
+[marketplaces]
+example-market = "owner/example-market"   # or [sources.<name>] type = "marketplace" | "git" | "path"
+
+[plugins."alpha@example-market"]
+group = "required"                        # required | suggested
+state = "native"                          # native | warden | off
+
+[skills."alpha:deploy"]
+visibility = "on-demand"                  # listed | on-demand (loaded by name only) | hidden
+menu = false                              # Claude Code's / menu
+
+[mcp.search]
+command = "search-server"
+args = ["--stdio"]
+visibility = "warden"                     # native | warden | off
+
+[agents]
+targets = ["claude-code", "codex"]        # default: every agent found on this machine
+```
+
+```toml
+# .warden/workflows/scoping.toml: one file per workflow
+skill = "alpha:scoping"   # defaults to the file name
+runs = "one"              # one: a router; all: in order
+steps = ["alpha:plan", "alpha:review"]
+```
+
+A workflow's steps are on demand: they leave the model's skill list and still
+load by name. `.warden/warden.lock` (written by `warden lock`) records the
+commit each plugin resolved to. Claude Code installs what its marketplace
+serves, so the lock reports drift rather than pinning.
+
+`warden up` asks first. Anything that installs or runs code (a marketplace, a
+plugin, a hook, an MCP server command) waits for `warden allow`, which approves
+the repo's path and a hash of those parts, so a change to them asks again.
+Changing only visibility, menus or workflows never asks. Everything `up`
+writes is recorded per repo in warden's config home, and `warden down` takes
+exactly that back out. Nothing from a repo is saved into the personal registry.
+
+What each agent gets:
+
+| | Claude Code | Codex | Any MCP client |
+| --- | --- | --- | --- |
+| Plugins | `claude plugin install --scope local`; native and off in the repo's `.claude/settings.local.json` | A native plugin's skills linked into `.agents/skills` (a plugin Codex enables itself stays as Codex has it) | Through warden's MCP server |
+| MCP servers | The repo's local scope in `~/.claude.json` | A marked block in `.codex/config.toml` (read once the project is trusted in Codex) | Behind warden |
+| Hooks of a plugin behind warden | Copied into the repo's `.claude/settings.local.json` | Not run (reported) | None |
+| On demand | Behind warden, or with the mod; `skillOverrides` for project skills | Codex's `allow_implicit_invocation: false` | Workflow steps stay out of `search`; `use_skill` on the workflow lists them |
+| `/` menu | The skill's `user-invocable` line, reapplied by a SessionStart hook in the repo | None | None |
+
+Files that hold this machine's paths are kept out of git through
+`.git/info/exclude`.
 
 ## Always-on Skills (auto_start)
 

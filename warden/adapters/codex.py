@@ -77,6 +77,9 @@ def wanted_skills(ctx) -> dict:
                              "When it calls for one, read that step's SKILL.md and follow it:\n"
                              + "".join(f"- {k}: .agents/skills/{n}/SKILL.md\n" for k, n in listed))
     for key, p in cfg.plugins.items():
+        bare = key.split("@")[0]
+        if p["state"] == "native" and key in enabled and any(r.startswith(bare + ":") for r in steps):
+            ctx.warnings.append(f"codex: {key} is enabled in Codex itself, so its workflow steps stay in Codex's skill list")
         if p["state"] != "native" and key in enabled:
             ctx.warnings.append(f"codex: {key} is enabled in Codex itself, which has no per-project switch; "
                                 f"it stays on here (`codex plugin remove {key}` takes it out everywhere)")
