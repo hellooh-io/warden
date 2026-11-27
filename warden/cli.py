@@ -32,7 +32,11 @@ def build_parser():
     ad.add_argument("--plugin", required=True, help="name@source")
     ad.add_argument("--state", choices=["native", "warden", "off"], default="native")
     ad.add_argument("--group", choices=["required", "suggested"])
-    sub.add_parser("allow", help="approve this repo's .warden/ as it is now, so `warden up` may install and run it")
+    al = sub.add_parser("allow", help="approve this repo's .warden/ as it is now, so `warden up` may install and run it")
+    al.add_argument("--codex", action="store_true", help="also trust this project in Codex, which it needs to read .codex/")
+    cx = sub.add_parser("codex", help="hand a Codex plugin to warden (off in Codex, on in each repo that declares it), or take it back")
+    cx.add_argument("action", choices=["manage", "unmanage"])
+    cx.add_argument("plugins", nargs="+", help="name@source")
     sub.add_parser("lock", help="record what each of the repo's plugins resolved to in .warden/warden.lock")
     sub.add_parser("down", help="take out everything `warden up` wrote for this repo")
     sub.add_parser("status", help="JSON: every plugin, skill and MCP server, and where it is exposed")
@@ -193,6 +197,13 @@ def run(argv, env=None, home=None, now=None, cwd=None, runner=None) -> int:
         except ValueError as exc:
             print(f"warden: {exc}", file=sys.stderr); return 2
         print(f"{args.plugin}: {args.state} in {root / repo_config.DIR / 'warden.toml'}"); return 0
+    if cmd == "codex":
+        from .adapters import codex as CX
+        for key in args.plugins:
+            CX.manage(cenv.home, reg, key, args.action == "manage")
+        R.save_registry(reg)
+        print(f"codex plugins warden manages: {', '.join(reg.codex_managed) or '(none)'}; run `warden up` in each repo")
+        return 0
     if cmd in ("up", "allow", "lock", "down"):
         return _run_repo(cmd, args, reg, cenv, env, cwd, runner)
     if cmd == "status":
@@ -226,7 +237,12 @@ def _run_repo(cmd, args, reg, cenv, env, cwd, runner) -> int:
                     config_dir=writable_config_path(env=env).parent, runner=runner or U.default_runner,
                     ledger=U.load_ledger(writable_config_path(env=env).parent, root))
         if cmd == "allow":
-            U.allow(ctx.config_dir, cfg); print(f"allowed {root / repo_config.DIR} as it is now"); return 0
+            U.allow(ctx.config_dir, cfg)
+            if args.codex:
+                from .adapters import codex as CX
+                CX.trust_project(cenv.home, root)
+                print(f"trusted {root} in Codex")
+            print(f"allowed {root / repo_config.DIR} as it is now"); return 0
         if cmd == "lock":
             found = U.write_lock(ctx); print(f"locked {len(found)} plugin{'' if len(found) == 1 else 's'}"); return 0
         if cmd == "down":

@@ -26,6 +26,9 @@ class Registry:
     # Workflows that run ONE of their steps (a router, like a build entry point that picks an ending);
     # every other workflow runs its steps in order.
     routers: list[str] = field(default_factory=list)
+    # Codex plugins the person handed to warden (`warden codex manage`): off in Codex itself, and linked
+    # into each repo that declares them, so Codex gets them per project.
+    codex_managed: list[str] = field(default_factory=list)
     # The repo's `.warden/` laid over this registry (registry.effective), for reading only.
     repo: Any = None
     # Skill refs a repo declares on-demand: out of the model's listing, loaded by name.
@@ -47,7 +50,7 @@ def load_registry(path=None) -> Registry:
                     workflows=d.get("workflows") if d.get("workflows") is not None else {},
                     skills_only_plugins=d.get("skills_only_plugins", []),
                     hidden=d.get("hidden") or [], menu=d.get("menu") or {},
-                    routers=d.get("routers") or [])
+                    routers=d.get("routers") or [], codex_managed=d.get("codex_managed") or [])
 
 def save_registry(reg: Registry) -> None:
     if reg.repo is not None:  # repo entries live in the repo's .warden/, never in the personal file
@@ -58,7 +61,7 @@ def save_registry(reg: Registry) -> None:
          "migrations": reg.migrations, "routing": reg.routing,
          "auto_start": reg.auto_start, "workflows": reg.workflows,
          "skills_only_plugins": reg.skills_only_plugins, "hidden": reg.hidden, "menu": reg.menu,
-         "routers": reg.routers},
+         "routers": reg.routers, "codex_managed": reg.codex_managed},
         indent=2), encoding="utf-8")
 
 # --------------------------------------------------------------------------- #

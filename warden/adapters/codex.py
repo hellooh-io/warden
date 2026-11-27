@@ -8,8 +8,11 @@
   workflow's copy lists its steps' files, so the model can follow it. A hidden skill is not linked at all.
 - MCP servers, and warden's own server when something sits behind it, go in a marked block of the
   project's ``.codex/config.toml``. Codex reads that file only in a project the person trusts in Codex.
-- What Codex has no per-project switch for (a plugin Codex itself enables, a plugin's hooks, the / menu)
-  is reported, not faked.
+- A plugin's hooks go in the project's ``.codex/hooks.json`` (Claude Code's shape; Codex gives them the
+  same input). Codex runs them once the person approves them in Codex.
+- A plugin Codex enables itself has no per-project switch in Codex (``[[skills.config]]`` works only in
+  the user config, checked), so it stays on unless the person hands it over with `warden codex manage`.
+  `warden allow --codex` also trusts the project in Codex, which it needs to read ``.codex/``.
 Everything warden writes here holds machine paths, so it is kept out of git with ``.git/info/exclude``.
 """
 import json, os, pathlib, shutil, tomllib
@@ -29,12 +32,60 @@ def detect(ctx) -> bool:
     return _codex_home(ctx).is_dir()
 
 
+def _user_config(home) -> pathlib.Path:
+    return pathlib.Path(os.environ.get("CODEX_HOME") or (pathlib.Path(home) / ".codex")) / "config.toml"
+
+
 def _codex_enabled(ctx) -> set:
+    """Plugins Codex enables itself, less the ones the person handed to warden."""
     try:
-        d = tomllib.loads((_codex_home(ctx) / "config.toml").read_text(encoding="utf-8"))
+        d = tomllib.loads(_user_config(ctx.home).read_text(encoding="utf-8"))
     except (OSError, tomllib.TOMLDecodeError):
         return set()
-    return {k for k, v in (d.get("plugins") or {}).items() if isinstance(v, dict) and v.get("enabled")}
+    managed = set(getattr(ctx.base, "codex_managed", []) or [])
+    return {k for k, v in (d.get("plugins") or {}).items() if isinstance(v, dict) and v.get("enabled") and k not in managed}
+
+
+def _trusted(ctx) -> bool:
+    try:
+        d = tomllib.loads(_user_config(ctx.home).read_text(encoding="utf-8"))
+    except (OSError, tomllib.TOMLDecodeError):
+        return False
+    return ((d.get("projects") or {}).get(str(ctx.cfg.root)) or {}).get("trust_level") == "trusted"
+
+
+def set_user_key(home, table, key, value) -> None:
+    """Sets ``key = value`` (a TOML literal) in ``[table]`` of Codex's own config.toml, adding the table when
+    it is not there; every other line stays as it is."""
+    p = _user_config(home)
+    lines = p.read_text(encoding="utf-8").splitlines() if p.exists() else []
+    head = f"[{table}]"
+    if head in (l.strip() for l in lines):
+        start = next(i for i, l in enumerate(lines) if l.strip() == head)
+        end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+        at = next((i for i in range(start + 1, end) if lines[i].split("=", 1)[0].strip() == key), None)
+        if at is None:
+            lines.insert(start + 1, f"{key} = {value}")
+        else:
+            lines[at] = f"{key} = {value}"
+    else:
+        lines += ([""] if lines and lines[-1].strip() else []) + [head, f"{key} = {value}"]
+    new = "\n".join(lines) + "\n"
+    tomllib.loads(new)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(new, encoding="utf-8")
+
+
+def trust_project(home, root) -> None:
+    """What answering yes to Codex's own "trust this project?" writes."""
+    set_user_key(home, f'projects.{_toml_str(str(root))}', "trust_level", '"trusted"')
+
+
+def manage(home, reg, key, on: bool) -> None:
+    """Hands plugin ``key`` to warden in Codex (off in Codex itself; each repo that declares it gets its
+    skills), or gives it back (on again in Codex)."""
+    set_user_key(home, f"plugins.{_toml_str(key)}", "enabled", "false" if on else "true")
+    reg.codex_managed = [k for k in reg.codex_managed if k != key] + ([key] if on else [])
 
 
 def _plugin_skills_root(ctx, key):
@@ -79,10 +130,11 @@ def wanted_skills(ctx) -> dict:
     for key, p in cfg.plugins.items():
         bare = key.split("@")[0]
         if p["state"] == "native" and key in enabled and any(r.startswith(bare + ":") for r in steps):
-            ctx.warnings.append(f"codex: {key} is enabled in Codex itself, so its workflow steps stay in Codex's skill list")
+            ctx.warnings.append(f"codex: {key} is enabled in Codex itself, so its workflow steps stay in Codex's skill list; "
+                                f"`warden codex manage {key}` hands it to warden, per repo")
         if p["state"] != "native" and key in enabled:
-            ctx.warnings.append(f"codex: {key} is enabled in Codex itself, which has no per-project switch; "
-                                f"it stays on here (`codex plugin remove {key}` takes it out everywhere)")
+            ctx.warnings.append(f"codex: {key} is enabled in Codex itself, which has no per-project switch, so it stays "
+                                f"on here; `warden codex manage {key}` hands it to warden, per repo")
     return out
 
 
@@ -230,12 +282,67 @@ def plan(ctx) -> list:
     if current != block:
         acts.append(Action(NAME, "write MCP servers into .codex/config.toml" if block else "remove warden's block from .codex/config.toml",
                            lambda: _write_block(ctx, block), gated=bool(block)))
-    if block:
-        ctx.warnings.append("codex: Codex reads .codex/config.toml only once you trust this project in Codex")
-    for key, p in cfg.plugins.items():
-        if p["state"] == "warden" and ctx.cenv.plugin_hooks(key):
-            ctx.warnings.append(f"codex: {key}'s hooks are Claude Code hooks; they do not run in Codex")
+    copies = wanted_hooks(ctx)
+    if (block or copies) and not _trusted(ctx):
+        ctx.warnings.append("codex: Codex reads .codex/ only in a project you trust in Codex; `warden allow --codex` trusts this one")
+    if copies != led.get("hooks", []):
+        acts.append(Action(NAME, f"copy {len(copies)} plugin hook{'' if len(copies) == 1 else 's'} into .codex/hooks.json",
+                           lambda: _sync_hooks(ctx, copies), gated=bool(copies)))
+    if copies:
+        ctx.warnings.append("codex: Codex runs a project's hooks once you approve them in Codex (it asks; /hooks lists them)")
     return acts
+
+
+# Hook events Codex has (codex-cli 0.153.4). Its hooks.json has Claude Code's shape and its hooks get the same input.
+CODEX_EVENTS = {"PreToolUse", "PermissionRequest", "PostToolUse", "PreCompact", "PostCompact", "SessionStart",
+                "SessionEnd", "UserPromptSubmit", "SubagentStart", "SubagentStop", "Stop"}
+TOOL_EVENTS = {"PreToolUse", "PostToolUse", "PermissionRequest"}
+
+
+def _hooks_file(ctx) -> pathlib.Path:
+    return ctx.cfg.root / ".codex" / "hooks.json"
+
+
+def wanted_hooks(ctx) -> list:
+    """The repo's plugins' hooks (native or behind warden: Codex runs none of them on its own), as copies
+    for .codex/hooks.json. A Claude Code-only event is left out, and a tool matcher reported."""
+    from .. import hooks as H
+    out, enabled = [], _codex_enabled(ctx)
+    for key, p in sorted(ctx.cfg.plugins.items()):
+        if p["state"] == "off" or key in enabled:
+            continue
+        noted = False
+        for r in ctx.cenv.plugin_hooks(key):
+            if r["event"] not in CODEX_EVENTS:
+                ctx.warnings.append(f"codex: {key}'s {r['event']} hook has no Codex event; left out")
+                continue
+            if r["event"] in TOOL_EVENTS and r.get("matcher") not in (None, "", "*") and not noted:
+                noted = True
+                ctx.warnings.append(f"codex: {key}'s tool hooks match Claude Code tool names ({r['matcher']}); "
+                                    "Codex's tools are named differently, so those may not fire")
+            out.append(H.copy_entry(r, ctx.cenv.home))
+    return out
+
+
+def _sync_hooks(ctx, copies) -> None:
+    from .. import hooks as H
+    p, sec = _hooks_file(ctx), ctx.section(NAME)
+    existed = p.exists()
+    d = json.loads(p.read_text(encoding="utf-8")) if existed else {}
+    new = H.apply_copies(d, sec.get("hooks", []), copies)
+    sec["hooks"] = copies
+    if not new and not existed:
+        return
+    if not new or new == {"hooks": {}}:
+        if sec.get("created_hooks"):
+            p.unlink(missing_ok=True)
+            return
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps(new, indent=2) + "\n", encoding="utf-8")
+    if not existed:
+        sec["created_hooks"] = True
+    if sec.get("created_hooks"):
+        _exclude(ctx.cfg.root, ".codex/hooks.json")
 
 
 def down(ctx) -> None:
@@ -244,4 +351,6 @@ def down(ctx) -> None:
         _unplace(ctx, name)
     if led.get("config"):
         _write_block(ctx, "")
+    if led.get("hooks"):
+        _sync_hooks(ctx, [])
     ctx.ledger[NAME] = {}

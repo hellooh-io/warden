@@ -163,7 +163,8 @@ subcommand is `serve`.
 | `warden migrate [--all] [--mcp ...] [--plugins ...] [--skills ...] [--apply] [--home <dir>]` | Moves MCP servers and Skills out of Claude Code. This is a dry run. Add `--apply` to make the changes. Add `--home <dir>` to use a different Claude home for a test. A plugin moves fully only when warden carries everything it ships; refer to [Migration from Claude Code](#migration-from-claude-code). |
 | `warden migrate --plugins <key...> --skills-only [--apply]` | Registers the plugins' skills in warden and keeps the plugins enabled. This does not cut Claude Code's own context: it gives warden's `search` and workflow hiding over those skills, and the plugins' commands, agents and other entry points keep working. |
 | `warden up [--check]` | Makes each agent match the repo's `.warden/`: installs, settings, hooks, MCP servers, skills and the `/` menu. `--check` changes nothing and exits 1 when something would change. Refer to [A repo's environment](#a-repos-environment-warden). |
-| `warden allow` | Approves the repo's `.warden/` as it is now, so `warden up` may install and run what it declares. |
+| `warden allow [--codex]` | Approves the repo's `.warden/` as it is now, so `warden up` may install and run what it declares. `--codex` also trusts the project in Codex, which Codex needs before it reads `.codex/`. |
+| `warden codex manage\|unmanage <name@source...>` | Hands a plugin Codex enables itself to warden: off in Codex, and linked into each repo that declares it (Codex has no per-project plugin switch). `unmanage` turns it back on in Codex. |
 | `warden lock` | Records what each of the repo's plugins resolved to in `.warden/warden.lock`. |
 | `warden down` | Takes out everything `warden up` wrote for this repo. |
 | `warden add --plugin <name@source> [--state native\|warden\|off] [--group required\|suggested]` | Declares a plugin in the repo's `.warden/warden.toml`. |
@@ -768,11 +769,15 @@ What each agent gets:
 
 | | Claude Code | Codex | Any MCP client |
 | --- | --- | --- | --- |
-| Plugins | `claude plugin install --scope local`; native and off in the repo's `.claude/settings.local.json` | A native plugin's skills linked into `.agents/skills` (a plugin Codex enables itself stays as Codex has it) | Through warden's MCP server |
-| MCP servers | The repo's local scope in `~/.claude.json` | A marked block in `.codex/config.toml` (read once the project is trusted in Codex) | Behind warden |
-| Hooks of a plugin behind warden | Copied into the repo's `.claude/settings.local.json` | Not run (reported) | None |
-| On demand | Behind warden, or with the mod; `skillOverrides` for project skills | Codex's `allow_implicit_invocation: false` | Workflow steps stay out of `search`; `use_skill` on the workflow lists them |
-| `/` menu | The skill's `user-invocable` line, reapplied by a SessionStart hook in the repo | None | None |
+| Plugins | `claude plugin install --scope local`; native and off in the repo's `.claude/settings.local.json` | A native plugin's skills linked into `.agents/skills`. A plugin Codex enables itself stays on everywhere until `warden codex manage` hands it over | Through warden's MCP server |
+| MCP servers | The repo's local scope in `~/.claude.json` | A marked block in `.codex/config.toml` (read once the project is trusted in Codex: `warden allow --codex`) | Behind warden |
+| Plugin hooks | A plugin behind warden: copied into the repo's `.claude/settings.local.json` | Copied into `.codex/hooks.json`, run once you approve them in Codex. An event Codex lacks is left out; tool matchers use Claude Code tool names | None |
+| On demand | A native plugin's skill: a marked `disable-model-invocation` line, served by warden's `use_skill`, and its workflow's SKILL.md names it. `skillOverrides` for project skills | Codex's `allow_implicit_invocation: false`, with a copied SKILL.md; a workflow's copy names its steps' files | Workflow steps stay out of `search`; `use_skill` on the workflow lists them |
+| `/` menu | The skill's `user-invocable` line | None | None |
+
+The SKILL.md lines (the `/` menu and on-demand ones) are in the shared plugin
+cache, so they follow the repo a session starts in: a SessionStart hook in
+the repo reapplies them, and a session elsewhere takes them out.
 
 Files that hold this machine's paths are kept out of git through
 `.git/info/exclude`.
