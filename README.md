@@ -670,29 +670,31 @@ command (the checkout's path, for a source checkout).
 
 Any mod's pane can be the place warden manages plugins, skills and MCP servers,
 the way a package manager fills one spot for every project. Where warden should
-go, the host's Pane hook (taking `next`) draws one Box keyed `warden-slot` holding
-`await next(e)`:
+go, the host's Pane hook (taking `next`) asks for it and leaves a slot:
 
 ```tsx
+await $.warden.host({ requestId: e.requestId, shown }) // through a catch, see below
 <Box key="warden-slot">{await next(e)}</Box>
 ```
 
 warden hooks `ui.render` on every plugin's Pane and draws its own view there,
 whichever hook runs first: above the host it finds the Box and fills it; beneath
-it, the host's `next(e)` reaches warden, which answers the view. That view is the
-Plugins, Skills and MCP servers tabs and their pickers, which stay warden's
-controls. warden itself and the plugin whose pane it is are kept
-native there, so nobody switches off the view they are using.
+it, the host's `next(e)` reaches warden, which answers the view for a pane that
+asked (any other pane's `next` is left alone). That view is the Plugins, Skills
+and MCP servers tabs and their pickers, which stay warden's controls. warden
+itself and the plugin whose pane it is stay native there, and the plugins in
+`shown` (keys like `name@marketplace` that the host's own cards already draw,
+such as a team's required list) are left out, so nothing shows twice.
 
 A host follows two rules:
 
 1. Do not list `warden` under `dependencies`, so the host still loads where
-   warden is not installed. To draw the slot only where warden is loaded, test
-   `await Promise.resolve().then(() => $.warden.status({})).catch(() => null)`;
-   it is null without warden (and reading `$.warden` as a value fails
-   `claude plugin validate`). Declare `warden: { status(input: {}): Promise<unknown> }`
-   on `EngineInterface` in the host's own module for the type.
-2. Draw the slot only while warden is loaded, and put nothing else in it.
+   warden is not installed. Call `$.warden` through a catch and draw the slot
+   only when the call did not throw:
+   `await Promise.resolve().then(() => $.warden.host({ ... })).catch(() => null)`
+   (reading `$.warden` as a value fails `claude plugin validate`). Declare the
+   methods it calls on `EngineInterface` in the host's own module for the type.
+2. Put nothing else in the slot.
 
 `$.warden` (typed in `plugin/types/index.d.ts`) also gives a host the data
 itself: `status`, `move`, `menu`, `setSteps`, `setKind`, `applyMenu`, `suggest`

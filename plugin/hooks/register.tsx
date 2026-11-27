@@ -78,6 +78,8 @@ export function planMove(item: WardenItem, to: WardenPlace, owner?: WardenItem):
 let cache: WardenStatus | null = null
 let inflight: Promise<WardenStatus> | null = null
 let suggested: WardenSuggestion[] | null = null
+// The host panes that asked for warden's view (`$.warden.host`), each with the plugins its own cards show.
+const hosts = new Map<string, string[]>()
 
 function makeWarden(run: Run): Warden {
   const status: Warden['status'] = async ({ refresh }) => {
@@ -159,6 +161,9 @@ function makeWarden(run: Run): Warden {
     },
     autoStart: async ({ ref, on }) =>
       apply([['auto-start', on ? 'add' : 'remove', ref]], `${ref}: ${on ? 'loads at every session start' : 'loads on demand'}`),
+    host: async ({ requestId, shown }) => {
+      hosts.set(requestId, shown ?? [])
+    },
   }
 }
 
@@ -257,12 +262,14 @@ export const register: Register = (on, options) => {
     const tree = await next(e)
     if (e.plugin === 'warden') return tree
     const slot = findSlot(tree)
-    const engineOnly = (tree as { type?: string } | null)?.type === 'engine'
-    if (!slot && !engineOnly) return tree
+    const shown = hosts.get(e.requestId)
+    // Beneath the host, answer only a pane that asked (`$.warden.host`); any other pane's `next` is left alone.
+    const asked = shown !== undefined && (tree as { type?: string } | null)?.type === 'engine'
+    if (!slot && !asked) return tree
     const resolved = $.ui.resolve(e)
     const { Box, Text, Button, Select, Input, Markdown } = resolved
     const Svg = e.surface !== 'terminal' && 'Svg' in resolved ? (resolved.Svg as SvgEl) : undefined
-    const view = await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg }, e.plugin)
+    const view = await wardenView($, { Box, Text, Button, Select, Input, Markdown, Svg }, { plugin: e.plugin, shown: shown ?? [] })
     if (!slot) return view
     slot.children = [view]
     return tree
@@ -341,7 +348,8 @@ const titleOf = (item: WardenItem) => {
 }
 
 /** The view warden's pane draws. A host draws its own tab from `$.warden` (see types/index.d.ts). */
-export async function wardenView($: EngineInterface, els: Els, host?: string) {
+/** `host`: the pane drawing warden in its slot, and the plugins its own cards already show (left out here). */
+export async function wardenView($: EngineInterface, els: Els, host?: { plugin?: string; shown: string[] }) {
   const { Box, Text, Button } = els
   const seen = await read($, rev)
   const status = await $.warden.status({ refresh: seen !== lastRev })
@@ -366,7 +374,7 @@ export async function wardenView($: EngineInterface, els: Els, host?: string) {
   return (
     <Box flexDirection="column" gap={2}>
       <Box flexDirection="column">
-        <Text size="title" weight="bold">Warden</Text>
+        {!host && <Text size="title" weight="bold">Warden</Text>}
         <Text size="footnote" dimColor>
           {`${count('plugin')} plugins · ${count('skill')} skills · ${count('mcp')} servers · ${behind} behind warden · ${steps} workflow steps out of context`}
         </Text>
@@ -377,9 +385,11 @@ export async function wardenView($: EngineInterface, els: Els, host?: string) {
         ))}
       </Box>
       {body}
-      <Text size="caption" dimColor wrap="wrap">
-        {status.registry}
-      </Text>
+      {!host && (
+        <Text size="caption" dimColor wrap="wrap">
+          {status.registry}
+        </Text>
+      )}
     </Box>
   )
 }
@@ -440,12 +450,12 @@ const card = (els: Els, key: string, title: string, children: unknown[]) => {
 }
 
 /** Plugins or MCP servers: one card of rows. */
-async function listView($: EngineInterface, els: Els, status: WardenStatus, kind: WardenItem['kind'], host?: string) {
+async function listView($: EngineInterface, els: Els, status: WardenStatus, kind: WardenItem['kind'], host?: { plugin?: string; shown: string[] }) {
   const running = await read($, busy)
-  const items = status.items.filter(i => i.kind === kind)
+  const items = status.items.filter(i => i.kind === kind && !(kind === 'plugin' && host?.shown.includes(i.name)))
   if (items.length === 0) return <els.Text dimColor>Nothing here.</els.Text>
   // warden, and the plugin drawing it, stay native: moving either would take this view away.
-  const keep = (i: WardenItem) => i.kind === 'plugin' && [PANE, host].includes(bare(i.name.split('@')[0] ?? ''))
+  const keep = (i: WardenItem) => i.kind === 'plugin' && [PANE, host?.plugin].includes(bare(i.name.split('@')[0] ?? ''))
   return card(els, '', '', items.map(i => itemRow($, els, i, running, keep(i) ? { noPicker: true, hint: 'Native · runs this view' } : {})))
 }
 

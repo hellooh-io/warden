@@ -1,14 +1,14 @@
 // The warden host standard. Any plugin's pane becomes a place warden manages plugins, skills and MCP
-// servers by drawing, in its Pane hook (taking `next`), one Box keyed `warden-slot` holding `next(e)`:
+// servers. In its Pane hook (taking `next`), where warden should go, the host asks and leaves a slot:
 //
+//   await Promise.resolve().then(() => $.warden.host({ requestId: e.requestId, shown })).catch(() => null)
 //   <Box key="warden-slot">{await next(e)}</Box>
 //
 // warden's `ui.render` hook on every Pane draws its own view there, above the host's hook (it fills the
-// Box) or beneath it (it answers that `next`). The view's controls stay warden's.
-// The plugin drawing the pane, and warden, are kept native there. To show the slot only where warden
-// is loaded, test `Promise.resolve().then(() => $.warden.status({})).catch(() => null)`: where warden is
-// not loaded the call throws. A host needs no `dependencies` entry. `$.warden` below is for a host
-// that wants the data itself.
+// Box) or beneath it (it answers that `next`, for a pane that asked). The view's controls stay warden's;
+// warden and the host plugin stay native in it, and plugins in `shown` are left to the host's own cards.
+// Where warden is not loaded the `$.warden` call throws, so test it the same way and draw the slot only
+// when it did not. A host needs no `dependencies` entry.
 
 /** Where an item is exposed. `off`: an installed plugin that is disabled and not behind warden. */
 export type WardenPlace = 'native' | 'warden' | 'hidden' | 'off'
@@ -73,6 +73,11 @@ export type Warden = {
   suggest: (input: { refresh?: boolean }) => Promise<WardenSuggestion[]>
   /** Loads a warden skill at every session start, or stops that. */
   autoStart: (input: { ref: string; on: boolean }) => Promise<WardenOutcome>
+  /**
+   * Asks for warden's view in pane `requestId`'s `warden-slot` (call it while drawing, before `next(e)`).
+   * `shown`: plugin keys (`name@marketplace`) the host's own cards already draw, which warden leaves out.
+   */
+  host: (input: { requestId: string; shown?: string[] }) => Promise<void>
 }
 
 declare module 'claude-code' {
